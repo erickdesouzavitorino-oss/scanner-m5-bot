@@ -23,10 +23,10 @@ ATIVOS = [
     'NZDUSD=X',
 ]
 
-MINIMO_PAVIO = 0.65  # 65% da vela precisa ser pavio
-FATOR_LATERAL = 3.5  # Filtro de consolidação (quanto menor, mais travado)
-RSI_SOBRECOMPRA = 70  # Alerta de VENDA (PUT)
-RSI_SOBREVENDA = 30  # Alerta de COMPRA (CALL)
+MINIMO_PAVIO = 0.65
+FATOR_LATERAL = 3.5
+RSI_SOBRECOMPRA = 70
+RSI_SOBREVENDA = 30
 
 
 def calcular_rsi(series, periodo=14):
@@ -43,19 +43,17 @@ def enviar_telegram(mensagem):
     return
   token = TELEGRAM_TOKEN.strip()
   chat = CHAT_ID.strip()
-  url = f'https://telegram.org{token}/sendMessage'
+  endereco = 'https://' + 'api.telegram.org' + '/bot' + token + '/sendMessage'
   payload = {'chat_id': chat, 'text': mensagem, 'parse_mode': 'Markdown'}
   try:
-    resposta = requests.post(url, data=payload, timeout=10)
-    print(f'Status Telegram: {resposta.status_code}')
+    resposta = requests.post(endereco, data=payload, timeout=10)
+    print(f'Status Telegram: {resposta.status_code} - {resposta.text}')
   except Exception as e:
     print(f'Erro ao enviar Telegram: {e}')
 
 
-
 def analisar_par(ticker):
   try:
-    # Baixa 5 dias para ter histórico suficiente para calcular o RSI de 14 períodos com precisão
     df = yf.download(
         ticker, period='5d', interval='5m', progress=False, auto_adjust=True
     )
@@ -65,13 +63,9 @@ def analisar_par(ticker):
     if isinstance(df.columns, pd.MultiIndex):
       df.columns = df.columns.get_level_values(0)
 
-    # Calcula o RSI em toda a série antes de fatiar
     df['RSI'] = calcular_rsi(df['Close'], periodo=14)
-
-    # Descarta a vela atual (em formação) e pega as últimas 20 fechadas
     df_fechadas = df.iloc[:-1].tail(20).copy()
 
-    # 1. Cálculos de Pavio e Corpo
     df_fechadas['amplitude'] = df_fechadas['High'] - df_fechadas['Low']
     df_fechadas['corpo'] = abs(df_fechadas['Open'] - df_fechadas['Close'])
     df_fechadas['pavios'] = df_fechadas['amplitude'] - df_fechadas['corpo']
@@ -81,7 +75,6 @@ def analisar_par(ticker):
 
     media_pavio = df_fechadas.tail(5)['prop_pavio'].mean()
 
-    # 2. Cálculo de Lateralização
     topo = df_fechadas['High'].max()
     fundo = df_fechadas['Low'].min()
     altura_caixa = topo - fundo
@@ -90,7 +83,6 @@ def analisar_par(ticker):
     esta_lateral = altura_caixa <= (media_vela * FATOR_LATERAL)
     muito_pavio = media_pavio >= MINIMO_PAVIO
 
-    # 3. Filtro de RSI na última vela fechada
     ultimo_rsi = df_fechadas['RSI'].iloc[-1]
     sinal_rsi = None
 
@@ -99,7 +91,6 @@ def analisar_par(ticker):
     elif ultimo_rsi <= RSI_SOBREVENDA:
       sinal_rsi = '🟢 SOBREVENDIDO (Possível CALL)'
 
-    # Só retorna se atender aos 3 critérios juntos
     if esta_lateral and muito_pavio and sinal_rsi:
       nome_limpo = ticker.replace('=X', '')
       nome_formatado = f'{nome_limpo[:3]}/{nome_limpo[3:]}'
@@ -144,7 +135,6 @@ def executar_varredura():
     texto_teste = f'🔎 Varredura M5 concluída ({agora_br}): Nenhuma oportunidade com confluência agora.'
     enviar_telegram(texto_teste)
     print(texto_teste)
-
 
 
 if __name__ == '__main__':

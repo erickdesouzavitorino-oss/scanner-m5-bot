@@ -2,13 +2,21 @@ name: Scanner M5 DayProfit
 
 on:
   schedule:
-    # Roda a cada 5 minutos, de 07:00 às 11:55 (Horário de Brasília), de segunda a sexta
-    - cron: '*/5 10-14 * * 1-5'
-  workflow_dispatch: # Mantém o botão manual para você testar quando quiser
+    # A cada 5 min, das 07:00 às 11:59 (Brasília), seg a sex.
+    # Começa no minuto 1 (01, 06, 11...) para a vela de 5 min já ter fechado
+    # e fugir do pico de filas do GitHub no minuto 00.
+    - cron: '1-59/5 10-14 * * 1-5'
+  workflow_dispatch: # Botão manual para testar
+
+# Nunca roda duas varreduras ao mesmo tempo (evita alerta duplicado)
+concurrency:
+  group: scanner-m5
+  cancel-in-progress: false
 
 jobs:
   run-scanner:
     runs-on: ubuntu-latest
+    timeout-minutes: 4
     steps:
       - name: Baixar código do repositório
         uses: actions/checkout@v4
@@ -17,12 +25,27 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: 'pip'
 
       - name: Instalar bibliotecas
         run: pip install -r requirements.txt
+
+      - name: Restaurar sinais já enviados
+        uses: actions/cache/restore@v4
+        with:
+          path: estado_alertas.json
+          key: estado-alertas-${{ github.run_id }}
+          restore-keys: estado-alertas-
 
       - name: Executar Scanner
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: python scanner_m5.py
+
+      - name: Salvar sinais enviados
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: estado_alertas.json
+          key: estado-alertas-${{ github.run_id }}

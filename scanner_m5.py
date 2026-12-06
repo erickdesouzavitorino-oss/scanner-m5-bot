@@ -41,12 +41,16 @@ def enviar_telegram(mensagem):
   if not TELEGRAM_TOKEN or not CHAT_ID:
     print('Erro: Token ou Chat ID não configurados.')
     return
-  url = f'https://telegram.org{TELEGRAM_TOKEN}/sendMessage'
-  payload = {'chat_id': CHAT_ID, 'text': mensagem, 'parse_mode': 'Markdown'}
+  token = TELEGRAM_TOKEN.strip()
+  chat = CHAT_ID.strip()
+  url = f'https://telegram.org{token}/sendMessage'
+  payload = {'chat_id': chat, 'text': mensagem, 'parse_mode': 'Markdown'}
   try:
-    requests.post(url, data=payload, timeout=10)
+    resposta = requests.post(url, data=payload, timeout=10)
+    print(f'Status Telegram: {resposta.status_code}')
   except Exception as e:
     print(f'Erro ao enviar Telegram: {e}')
+
 
 
 def analisar_par(ticker):

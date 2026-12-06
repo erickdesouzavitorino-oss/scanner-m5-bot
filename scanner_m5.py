@@ -137,7 +137,10 @@ def executar_varredura():
     enviar_telegram(texto)
     print(f'✅ Alerta enviado com {len(encontrados)} oportunidade(s)!')
   else:
-    print('Nenhum ativo atingiu todos os critérios neste ciclo.')
+    texto_teste = f'🔎 Varredura M5 concluída ({agora_br}): Nenhuma oportunidade com confluência agora.'
+    enviar_telegram(texto_teste)
+    print(texto_teste)
+
 
 
 if __name__ == '__main__':

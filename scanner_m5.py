@@ -11,17 +11,37 @@ TELEGRAM_TOKEN = os.environ.get('TELEGRAM_TOKEN')
 CHAT_ID = os.environ.get('CHAT_ID')
 
 ATIVOS = [
+    # Pares Principais (Majors)
     'EURUSD=X',
     'GBPUSD=X',
     'USDJPY=X',
     'AUDUSD=X',
     'USDCAD=X',
+    'USDCHF=X',
+    'NZDUSD=X',
+    # Pares Cruzados (Minors / Cruzamentos)
     'EURJPY=X',
     'GBPJPY=X',
-    'AUDCAD=X',
+    'AUDJPY=X',
+    'CADJPY=X',
+    'CHFJPY=X',
+    'NZDJPY=X',
     'EURGBP=X',
-    'NZDUSD=X',
+    'EURAUD=X',
+    'EURCAD=X',
+    'EURCHF=X',
+    'GBPAUD=X',
+    'GBPCAD=X',
+    'GBPCHF=X',
+    'AUDCAD=X',
+    'AUDCHF=X',
+    'AUDNZD=X',
+    # Ouro e Cripto (caso opere mercado aberto)
+    'GC=F',
+    'BTC-USD',
+    'ETH-USD',
 ]
+
 
 MINIMO_PAVIO = 0.65
 FATOR_LATERAL = 3.5

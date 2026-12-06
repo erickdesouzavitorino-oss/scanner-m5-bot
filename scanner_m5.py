@@ -42,11 +42,16 @@ ATIVOS = [
     'ETH-USD',
 ]
 
-
-MINIMO_PAVIO = 0.65
-FATOR_LATERAL = 3.5
-RSI_SOBRECOMPRA = 70
-RSI_SOBREVENDA = 30
+# ==========================================
+# PARÂMETROS DOS FILTROS
+# ==========================================
+MINIMO_PAVIO = 0.65  # 65% da vela precisa ser pavio
+FATOR_LATERAL = 3.5  # Filtro de consolidação (quanto menor, mais travado)
+RSI_SOBRECOMPRA = 70  # Nível para PUT
+RSI_SOBREVENDA = 30  # Nível para CALL
+MARGEM_TOQUE = (
+    0.15  # Tolerância de 15% da altura do canal para considerar "toque" na borda
+)
 
 
 def calcular_rsi(series, periodo=14):
@@ -67,7 +72,7 @@ def enviar_telegram(mensagem):
   payload = {'chat_id': chat, 'text': mensagem, 'parse_mode': 'Markdown'}
   try:
     resposta = requests.post(endereco, data=payload, timeout=10)
-    print(f'Status Telegram: {resposta.status_code} - {resposta.text}')
+    print(f'Status Telegram: {resposta.status_code}')
   except Exception as e:
     print(f'Erro ao enviar Telegram: {e}')
 
@@ -86,6 +91,7 @@ def analisar_par(ticker):
     df['RSI'] = calcular_rsi(df['Close'], periodo=14)
     df_fechadas = df.iloc[:-1].tail(20).copy()
 
+    # 1. Cálculos de Pavio e Corpo
     df_fechadas['amplitude'] = df_fechadas['High'] - df_fechadas['Low']
     df_fechadas['corpo'] = abs(df_fechadas['Open'] - df_fechadas['Close'])
     df_fechadas['pavios'] = df_fechadas['amplitude'] - df_fechadas['corpo']
@@ -95,30 +101,44 @@ def analisar_par(ticker):
 
     media_pavio = df_fechadas.tail(5)['prop_pavio'].mean()
 
+    # 2. Cálculo de Lateralização (Canal das últimas 20 velas)
     topo = df_fechadas['High'].max()
     fundo = df_fechadas['Low'].min()
     altura_caixa = topo - fundo
     media_vela = df_fechadas['amplitude'].mean()
 
+    if altura_caixa == 0:
+      return None
+
     esta_lateral = altura_caixa <= (media_vela * FATOR_LATERAL)
     muito_pavio = media_pavio >= MINIMO_PAVIO
 
-    ultimo_rsi = df_fechadas['RSI'].iloc[-1]
-    sinal_rsi = None
+    # 3. Filtro de Toque na Extremidade (na última vela fechada)
+    ultima_vela = df_fechadas.iloc[-1]
+    zona_tolerancia = altura_caixa * MARGEM_TOQUE
 
-    if ultimo_rsi >= RSI_SOBRECOMPRA:
-      sinal_rsi = '🔴 SOBRECOMPRADO (Possível PUT)'
-    elif ultimo_rsi <= RSI_SOBREVENDA:
-      sinal_rsi = '🟢 SOBREVENDIDO (Possível CALL)'
+    tocou_topo = ultima_vela['High'] >= (topo - zona_tolerancia)
+    tocou_fundo = ultima_vela['Low'] <= (fundo + zona_tolerancia)
 
-    if esta_lateral and muito_pavio and sinal_rsi:
-      nome_limpo = ticker.replace('=X', '')
-      nome_formatado = f'{nome_limpo[:3]}/{nome_limpo[3:]}'
+    # 4. Filtro de RSI alinhado com o toque na extremidade
+    ultimo_rsi = ultima_vela['RSI']
+    sinal_final = None
+
+    if tocou_topo and ultimo_rsi >= RSI_SOBRECOMPRA:
+      sinal_final = '🔴 TOQUE NO TOPO + SOBRECOMPRA (Possível PUT)'
+    elif tocou_fundo and ultimo_rsi <= RSI_SOBREVENDA:
+      sinal_final = '🟢 TOQUE NO FUNDO + SOBREVENDA (Possível CALL)'
+
+    if esta_lateral and muito_pavio and sinal_final:
+      nome_formatado = ticker.replace('=X', '').replace('=F', '')
+      if len(nome_formatado) == 6 and '-' not in nome_formatado:
+        nome_formatado = f'{nome_formatado[:3]}/{nome_formatado[3:]}'
+
       return {
           'par': nome_formatado,
           'pavio': round(media_pavio * 100, 1),
           'rsi': round(ultimo_rsi, 1),
-          'direcao': sinal_rsi,
+          'direcao': sinal_final,
           'topo': round(topo, 5),
           'fundo': round(fundo, 5),
       }
@@ -139,21 +159,22 @@ def executar_varredura():
       encontrados.append(resultado)
 
   if encontrados:
-    texto = f'🎯 *CONFLUÊNCIA M5 (LATERAL + PAVIO + RSI)*\n⏰ Horário: {agora_br}\n\n'
+    texto = f'🎯 *CONFLUÊNCIA EXTREMA M5 (BORDA + PAVIO + RSI)*\n⏰ Horário: {agora_br}\n\n'
     for item in encontrados:
       texto += (
           f"📊 *{item['par']}*\n"
-          f"├ {item['direcao']} (RSI: *{item['rsi']}*)\n"
-          f"├ Pavio médio: *{item['pavio']}%*\n"
+          f"├ {item['direcao']}\n"
+          f"├ RSI: *{item['rsi']}* | Pavio médio: *{item['pavio']}%*\n"
           f"├ Resistência: `{item['topo']}`\n"
           f"└ Suporte: `{item['fundo']}`\n\n"
       )
     texto += '_Confira o payout na DayProfit antes de entrar._'
     enviar_telegram(texto)
     print(f'✅ Alerta enviado com {len(encontrados)} oportunidade(s)!')
-    else:
-    texto_teste = f'🔎 Varredura M5 concluída ({agora_br}): Nenhuma oportunidade com confluência agora.'
-    print(texto_teste)
+  else:
+    print(
+        f'🔎 Varredura M5 concluída ({agora_br}): Nenhuma oportunidade na borda agora.'
+    )
 
 
 if __name__ == '__main__':

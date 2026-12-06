@@ -2,9 +2,9 @@ name: Scanner M5 DayProfit
 
 on:
   schedule:
-    # Roda a cada 5 minutos, de segunda a sexta (mercado aberto)
-    - cron: '*/5 * * * 1-5'
-  workflow_dispatch: # Permite rodar manualmente para testar
+    # Roda a cada 5 minutos, de 07:00 às 11:55 (Horário de Brasília), de segunda a sexta
+    - cron: '*/5 10-14 * * 1-5'
+  workflow_dispatch: # Mantém o botão manual para você testar quando quiser
 
 jobs:
   run-scanner:

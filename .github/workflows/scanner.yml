@@ -1,1 +1,28 @@
+name: Scanner M5 DayProfit
 
+on:
+  schedule:
+    # Roda a cada 5 minutos, de segunda a sexta (mercado aberto)
+    - cron: '*/5 * * * 1-5'
+  workflow_dispatch: # Permite rodar manualmente para testar
+
+jobs:
+  run-scanner:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar código do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar bibliotecas
+        run: pip install -r requirements.txt
+
+      - name: Executar Scanner
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: python scanner_m5.py

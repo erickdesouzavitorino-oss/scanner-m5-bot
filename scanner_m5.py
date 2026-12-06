@@ -131,9 +131,8 @@ def executar_varredura():
     texto += '_Confira o payout na DayProfit antes de entrar._'
     enviar_telegram(texto)
     print(f'✅ Alerta enviado com {len(encontrados)} oportunidade(s)!')
-  else:
+    else:
     texto_teste = f'🔎 Varredura M5 concluída ({agora_br}): Nenhuma oportunidade com confluência agora.'
-    enviar_telegram(texto_teste)
     print(texto_teste)
 
 

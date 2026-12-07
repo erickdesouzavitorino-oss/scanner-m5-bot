@@ -53,6 +53,17 @@ FATOR_RECUO_PICO = 2.5  # Recuo mínimo de 2.5x a vela média para formar pico p
 RSI_ROMPIMENTO_ALTA = 65  # Exige exaustão mínima no topo
 RSI_ROMPIMENTO_BAIXA = 35  # Exige exaustão mínima no fundo
 
+# ==========================================
+# PARÂMETROS - RADAR 3 (DUPLO TOPO / DUPLO FUNDO)
+# ==========================================
+DT_VELAS_MIN = 6  # Topo/fundo anterior entre 30 min...
+DT_VELAS_MAX = 30  # ...e 2h30 atrás
+DT_TOLERANCIA = 0.35  # Distância máxima do nível, em velas médias
+DT_RECUO_MIN = 2.0  # Recuo mínimo entre os dois toques, em velas médias
+DT_PAVIO_MIN = 0.40  # Pavio de rejeição mínimo na vela do segundo toque
+DT_RSI_TOPO = 60  # RSI mínimo no duplo topo (PUT)
+DT_RSI_FUNDO = 40  # RSI máximo no duplo fundo (CALL)
+
 FUSO_BR = timezone(timedelta(hours=-3))
 
 
@@ -172,13 +183,13 @@ def analisar_par(ticker, agora_utc):
     df = baixar_velas(ticker)
     if df is None:
       print(f'{ticker}: sem dados.')
-      return None, None
+      return None, None, None
 
     df = df.dropna(subset=['Open', 'High', 'Low', 'Close'])
     df['RSI'] = calcular_rsi(df['Close'], periodo=14)
     df = somente_velas_fechadas(df, agora_utc)
     if len(df) < 55:
-      return None, None
+      return None, None, None
 
     df_hist = df.tail(50).copy()
     ultima_vela = df_hist.iloc[-1]
@@ -188,7 +199,7 @@ def analisar_par(ticker, agora_utc):
     fechamento_ultima = hora_vela + pd.Timedelta(minutes=TIMEFRAME_MIN)
     if agora_utc - fechamento_ultima > pd.Timedelta(minutes=VELA_MAX_ATRASO_MIN):
       print(f'{ticker}: última vela fechada às {fechamento_ultima} (atrasada), ignorando.')
-      return None, None
+      return None, None, None
 
     df_hist['amplitude'] = df_hist['High'] - df_hist['Low']
     df_hist['corpo'] = (df_hist['Open'] - df_hist['Close']).abs()
@@ -299,11 +310,61 @@ def analisar_par(ticker, agora_utc):
             'rsi': round(ultimo_rsi, 1),
         }
 
-    return sinal_lateral, sinal_falso_rompimento
+    # ---------------------------------------------------------
+    # RADAR 3: DUPLO TOPO / DUPLO FUNDO (RETRAÇÃO M5)
+    # ---------------------------------------------------------
+    sinal_duplo = None
+    anteriores = df_hist.iloc[-(DT_VELAS_MAX + 1):-DT_VELAS_MIN]
+    recentes = df_hist.iloc[-DT_VELAS_MIN:-1]
+    tol = media_vela * DT_TOLERANCIA
+    if amp_ultima > 0 and pd.notna(ultimo_rsi) and media_vela > 0:
+      nivel_topo = anteriores['High'].max()
+      nivel_fundo = anteriores['Low'].min()
+      apos_topo = df_hist.loc[anteriores['High'].idxmax():].iloc[:-1]
+      apos_fundo = df_hist.loc[anteriores['Low'].idxmin():].iloc[:-1]
+      recuo_topo = nivel_topo - apos_topo['Low'].min()
+      recuo_fundo = apos_fundo['High'].max() - nivel_fundo
+
+      if (
+          abs(ultima_vela['High'] - nivel_topo) <= tol
+          and recentes['High'].max() < nivel_topo - tol * 0.5
+          and recuo_topo >= media_vela * DT_RECUO_MIN
+          and pavio_superior >= DT_PAVIO_MIN
+          and ultima_vela['Close'] < nivel_topo
+          and ultimo_rsi >= DT_RSI_TOPO
+      ):
+        sinal_duplo = {
+            'chave': f'DUPLO|{ticker}|{chave_vela}',
+            'par': nome_ativo,
+            'vela': hora_vela_br,
+            'tipo': '🔴 DUPLO TOPO (Possível PUT)',
+            'nivel': round(nivel_topo, 5),
+            'pavio': round(pavio_superior * 100, 1),
+            'rsi': round(ultimo_rsi, 1),
+        }
+      elif (
+          abs(ultima_vela['Low'] - nivel_fundo) <= tol
+          and recentes['Low'].min() > nivel_fundo + tol * 0.5
+          and recuo_fundo >= media_vela * DT_RECUO_MIN
+          and pavio_inferior >= DT_PAVIO_MIN
+          and ultima_vela['Close'] > nivel_fundo
+          and ultimo_rsi <= DT_RSI_FUNDO
+      ):
+        sinal_duplo = {
+            'chave': f'DUPLO|{ticker}|{chave_vela}',
+            'par': nome_ativo,
+            'vela': hora_vela_br,
+            'tipo': '🟢 DUPLO FUNDO (Possível CALL)',
+            'nivel': round(nivel_fundo, 5),
+            'pavio': round(pavio_inferior * 100, 1),
+            'rsi': round(ultimo_rsi, 1),
+        }
+
+    return sinal_lateral, sinal_falso_rompimento, sinal_duplo
 
   except Exception as e:
     print(f'Erro ao analisar {ticker}: {e}')
-    return None, None
+    return None, None, None
 
 
 def executar_varredura():
@@ -322,10 +383,11 @@ def executar_varredura():
 
   lista_laterais = []
   lista_rompimentos = []
+  lista_duplos = []
 
   for ativo in ATIVOS:
-    res_lat, res_romp = analisar_par(ativo, agora_utc)
-    for sinal, lista in ((res_lat, lista_laterais), (res_romp, lista_rompimentos)):
+    res_lat, res_romp, res_duplo = analisar_par(ativo, agora_utc)
+    for sinal, lista in ((res_lat, lista_laterais), (res_romp, lista_rompimentos), (res_duplo, lista_duplos)):
       if not sinal:
         continue
       if sinal['chave'] in estado:
@@ -358,13 +420,24 @@ def executar_varredura():
       )
     mensagens_para_enviar.append(msg2)
 
+  if lista_duplos:
+    msg3 = f'🔁 *DUPLO TOPO / FUNDO M5 (RETRAÇÃO)*\n⏰ Horário: {agora_br}\n\n'
+    for item in lista_duplos:
+      msg3 += (
+          f"📊 *{item['par']}* (vela {item['vela']})\n"
+          f"├ {item['tipo']}\n"
+          f"├ Nível: `{item['nivel']}`\n"
+          f"└ Pavio: *{item['pavio']}%* | RSI: *{item['rsi']}*\n\n"
+      )
+    mensagens_para_enviar.append(msg3)
+
   if mensagens_para_enviar:
     texto_final = '\n'.join(mensagens_para_enviar) + '_Confira o payout na DayProfit antes de entrar._'
     if enviar_telegram(texto_final):
       agora_iso = datetime.now(timezone.utc).isoformat()
-      for item in lista_laterais + lista_rompimentos:
+      for item in lista_laterais + lista_rompimentos + lista_duplos:
         estado[item['chave']] = agora_iso
-    print(f'✅ Alerta enviado! ({len(lista_laterais)} laterais, {len(lista_rompimentos)} falsos rompimentos)')
+    print(f'✅ Alerta enviado! ({len(lista_laterais)} laterais, {len(lista_rompimentos)} falsos rompimentos, {len(lista_duplos)} duplos)')
   else:
     print(f'🔎 Varredura M5 concluída ({agora_br}): Nenhuma oportunidade agora.')
 

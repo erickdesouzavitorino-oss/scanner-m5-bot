@@ -312,6 +312,14 @@ def executar_varredura():
   print(f'[{agora_br}] Iniciando varredura M5...')
 
   estado = carregar_estado()
+
+  # Aviso diário: na primeira varredura do dia (horário de Brasília), confirma que o robô está rodando
+  chave_aviso = f"aviso_ativo_{agora_utc.tz_convert(FUSO_BR).strftime('%Y-%m-%d')}"
+  if chave_aviso not in estado:
+    if enviar_telegram('Scanner ativo ✅'):
+      estado[chave_aviso] = datetime.now(timezone.utc).isoformat()
+      print('Aviso diário enviado: Scanner ativo ✅')
+
   lista_laterais = []
   lista_rompimentos = []
 

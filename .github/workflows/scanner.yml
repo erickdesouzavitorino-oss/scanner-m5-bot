@@ -1,12 +1,9 @@
 name: Scanner M5 DayProfit
 
 on:
-  schedule:
-    # A cada 5 min, das 07:00 às 11:59 (Brasília), seg a sex.
-    # Começa no minuto 1 (01, 06, 11...) para a vela de 5 min já ter fechado
-    # e fugir do pico de filas do GitHub no minuto 00.
-    - cron: '1-59/5 10-14 * * 1-5'
-  workflow_dispatch: # Botão manual para testar
+  # Disparado pelo cron-job.org (07:01 a 11:56 de Brasília, seg a sex, a cada 5 min).
+  # O agendamento do próprio GitHub foi removido por ser pouco confiável.
+  workflow_dispatch:
 
 # Nunca roda duas varreduras ao mesmo tempo (evita alerta duplicado)
 concurrency:

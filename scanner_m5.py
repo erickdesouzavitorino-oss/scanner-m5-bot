@@ -43,6 +43,7 @@ TOL_NIVEL = 0.30         # tolerância para considerar dois toques no mesmo nív
 FATOR_V = 1.5            # profundidade mínima do "V" de cada lado do topo/fundo
 FR_IDADE_MIN = 36        # falso rompimento: nível com pelo menos 3h (36 velas)...
 FR_IDADE_MAX = 72        # ...e no máximo 6h
+FR_DIST_MAX = 1.5        # falso rompimento só sai com o preço a no máximo 1,5 vela média do nível intacto
 DT_JANELA = 36           # duplo topo/fundo: os dois toques nas últimas 3h
 DT_SEPARACAO = 4         # mínimo de velas entre os dois toques
 DT_RECUO = 2.0           # recuo mínimo entre os dois toques
@@ -116,12 +117,14 @@ def analisar_niveis(df):
     piv = _fractais(h, l, lado)
 
     # ---- Radar 2: falso rompimento de topo/fundo com 3h+ ----
+    # Só vale topo/fundo ainda não rompido e com o preço já perto dele.
     cand = [i for i in piv if FR_IDADE_MIN <= n - 1 - i <= FR_IDADE_MAX
-            and _em_v(h, l, i, lado, mv) and intacto(i + 1, ext[i]) and lado_certo(ext[i])]
+            and _em_v(h, l, i, lado, mv) and intacto(i + 1, ext[i]) and lado_certo(ext[i])
+            and abs(ext[i] - preco) <= FR_DIST_MAX * mv]
     if cand:
       i = min(cand, key=lambda k: abs(ext[k] - preco))
       sinais.append({'radar': 'FR', 'lado': lado, 'nivel': ext[i], 'ref': df.index[i],
-                     })
+                     'dist': abs(ext[i] - preco) / mv})
 
     # ---- Radar 3: duplo topo/fundo em V -> terceiro toque ----
     rec = [i for i in piv if n - 1 - i <= DT_JANELA and _em_v(h, l, i, lado, mv)]
@@ -327,7 +330,8 @@ def montar_mensagem(sinais, agora_br, sem_dados=()):
   for s in sinais:
     direcao = '🔴 PUT' if s['lado'] == 'topo' else '🟢 CALL'
     if s['radar'] == 'FR':
-      detalhe = f"{'Topo' if s['lado'] == 'topo' else 'Fundo'} das {hora_br(s['ref'])}, intacto desde então"
+      detalhe = (f"{'Topo' if s['lado'] == 'topo' else 'Fundo'} das {hora_br(s['ref'])}, ainda não rompido; "
+                 f"preço a {s.get('dist', 0):.1f} vela média do nível")
     elif s['radar'] == 'DT':
       detalhe = f"Toques às {hora_br(s['t1'])} e {hora_br(s['t2'])}"
     else:

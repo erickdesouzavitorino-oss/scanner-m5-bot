@@ -1,19 +1,20 @@
-name: Scanner M5 DayProfit
+name: Bot Telegram - Rodar análises
 
 on:
-  # Disparado pelo cron-job.org (07:01 a 11:56 de Brasília, seg a sex, a cada 5 min).
-  # O agendamento do próprio GitHub foi removido por ser pouco confiável.
+  # Disparado pelo cron-job.org uma vez por hora. Cada execução escuta o comando
+  # "Rodar análises" no Telegram por 55 minutos e responde com os sinais na hora.
+  # Não envia mais alertas automáticos.
   workflow_dispatch:
 
-# Nunca roda duas varreduras ao mesmo tempo (evita alerta duplicado)
+# Só uma escuta por vez (duas escutas disputariam as mesmas mensagens do Telegram)
 concurrency:
-  group: scanner-m5
+  group: bot-telegram
   cancel-in-progress: false
 
 jobs:
-  run-scanner:
+  bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 65
     steps:
       - name: Baixar código do repositório
         uses: actions/checkout@v5
@@ -27,22 +28,9 @@ jobs:
       - name: Instalar bibliotecas
         run: pip install -r requirements.txt
 
-      - name: Restaurar sinais já enviados
-        uses: actions/cache/restore@v5
-        with:
-          path: estado_alertas.json
-          key: estado-alertas-${{ github.run_id }}
-          restore-keys: estado-alertas-
-
-      - name: Executar Scanner
+      - name: Escutar comandos do Telegram
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
-        run: python -u scanner_m5.py
-
-      - name: Salvar sinais enviados
-        if: always()
-        uses: actions/cache/save@v5
-        with:
-          path: estado_alertas.json
-          key: estado-alertas-${{ github.run_id }}
+          DURACAO_MIN: '55'
+        run: python -u bot_telegram.py

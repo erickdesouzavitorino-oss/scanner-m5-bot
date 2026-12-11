@@ -31,8 +31,6 @@ ATIVOS = [
 # ==========================================
 TIMEFRAME_MIN = 5
 VELA_MAX_ATRASO_MIN = 12  # Ignora o ativo se a última vela fechada for mais velha que isso (dado travado/atrasado)
-ARQUIVO_ESTADO = 'estado_alertas.json'  # Guarda sinais já enviados (persistido via cache do Actions)
-RETER_ESTADO_HORAS = 24
 TENTATIVAS_DOWNLOAD = 3
 
 # ==========================================
@@ -189,27 +187,9 @@ def calcular_rsi(series, periodo=14):
 
 
 # ==========================================
-# ESTADO (evita alerta repetido)
-# ==========================================
-def carregar_estado():
-  try:
-    with open(ARQUIVO_ESTADO, 'r', encoding='utf-8') as f:
-      return json.load(f)
-  except (FileNotFoundError, json.JSONDecodeError):
-    return {}
-
-
-def salvar_estado(estado):
-  limite = (datetime.now(timezone.utc) - timedelta(hours=RETER_ESTADO_HORAS)).isoformat()
-  estado = {k: v for k, v in estado.items() if v >= limite}
-  with open(ARQUIVO_ESTADO, 'w', encoding='utf-8') as f:
-    json.dump(estado, f, indent=2)
-
-
-# ==========================================
 # TELEGRAM
 # ==========================================
-def enviar_telegram(mensagem):
+def enviar_telegram(mensagem, reply_markup=None):
   if not TELEGRAM_TOKEN or not CHAT_ID:
     print('Erro: Token ou Chat ID não configurados.')
     return False
@@ -230,6 +210,8 @@ def enviar_telegram(mensagem):
   ok = True
   for parte in partes:
     payload = {'chat_id': chat, 'text': parte.strip(), 'parse_mode': 'Markdown'}
+    if reply_markup:
+      payload['reply_markup'] = json.dumps(reply_markup)
     try:
       resposta = requests.post(endereco, data=payload, timeout=10)
       print(f'Status Telegram: {resposta.status_code}')
@@ -296,11 +278,13 @@ def hora_br(ts):
   return pd.Timestamp(ts).tz_convert(FUSO_BR).strftime('%H:%M')
 
 
-def analisar_par(ticker, agora_utc):
+def analisar_par(ticker, agora_utc, atrasados=None):
   try:
     df = baixar_velas(ticker)
     if df is None:
       print(f'{ticker}: sem dados.')
+      if atrasados is not None:
+        atrasados.append(ticker)
       return []
     df = df.dropna(subset=['Open', 'High', 'Low', 'Close'])
     df = somente_velas_fechadas(df, agora_utc)
@@ -311,6 +295,8 @@ def analisar_par(ticker, agora_utc):
     fechamento_ultima = hora_vela + pd.Timedelta(minutes=TIMEFRAME_MIN)
     if agora_utc - fechamento_ultima > pd.Timedelta(minutes=VELA_MAX_ATRASO_MIN):
       print(f'{ticker}: última vela fechada às {fechamento_ultima} (atrasada), ignorando.')
+      if atrasados is not None:
+        atrasados.append(ticker)
       return []
 
     sinais = analisar_niveis(df.tail(250))
@@ -330,37 +316,20 @@ def analisar_par(ticker, agora_utc):
     return []
 
 
-def executar_varredura():
-  agora_utc = pd.Timestamp.now(tz='UTC')
-  agora_br = agora_utc.tz_convert(FUSO_BR).strftime('%H:%M')
-  print(f'[{agora_br}] Iniciando varredura M5...')
+def montar_mensagem(sinais, agora_br, sem_dados=()):
+  """Texto do Telegram com o resultado de uma análise pedida pelo comando "Rodar análises"."""
+  rodape_dados = ''
+  if sem_dados:
+    nomes = ', '.join(formatar_nome(t) for t in sem_dados)
+    rodape_dados = f"\n\n_Sem dados atuais (mercado fechado ou feed atrasado): {nomes}_"
 
-  estado = carregar_estado()
-
-  # Aviso diário: na primeira varredura do dia (horário de Brasília), confirma que o robô está rodando
-  chave_aviso = f"aviso_ativo_{agora_utc.tz_convert(FUSO_BR).strftime('%Y-%m-%d')}"
-  if chave_aviso not in estado:
-    if enviar_telegram('Scanner ativo ✅'):
-      estado[chave_aviso] = datetime.now(timezone.utc).isoformat()
-      print('Aviso diário enviado: Scanner ativo ✅')
-
-  novos = []
-  for ativo in ATIVOS:
-    for sinal in analisar_par(ativo, agora_utc):
-      if sinal['chave'] in estado:
-        print(f"Nível já avisado: {sinal['chave']}")
-        continue
-      novos.append(sinal)
-
-  if not novos:
-    print(f'🔎 Varredura M5 concluída ({agora_br}): Nenhuma oportunidade agora.')
-    salvar_estado(estado)
-    return
+  if not sinais:
+    return f"🔎 Análise concluída ({agora_br}): nenhuma oportunidade agora.{rodape_dados}"
 
   ordem = {'FR': 0, 'DT': 1, 'LAT': 2}
-  novos.sort(key=lambda s: ordem[s['radar']])
-  texto = f"🎯 *RETRAÇÃO M5* — vela das {novos[0]['entrada']}\n\n"
-  for s in novos:
+  sinais = sorted(sinais, key=lambda s: ordem[s['radar']])
+  texto = f"🎯 *RETRAÇÃO M5* — vela das {sinais[0]['entrada']}\n\n"
+  for s in sinais:
     direcao = '🔴 PUT' if s['lado'] == 'topo' else '🟢 CALL'
     if s['radar'] == 'FR':
       detalhe = f"{'Topo' if s['lado'] == 'topo' else 'Fundo'} das {hora_br(s['ref'])}, intacto desde então"
@@ -376,15 +345,22 @@ def executar_varredura():
         f"└ Preço agora: `{s['preco_txt']}`\n\n"
     )
   texto += '_Entre só se o preço tocar o nível nesta vela. Confira o nível no gráfico e o payout na DayProfit._'
+  return texto + rodape_dados
 
-  if enviar_telegram(texto):
-    agora_iso = datetime.now(timezone.utc).isoformat()
-    for s in novos:
-      estado[s['chave']] = agora_iso
-    print(f'✅ Alerta enviado! ({len(novos)} sinais)')
 
-  salvar_estado(estado)
+def rodar_analises():
+  """Roda os três radares nos ativos agora e devolve o texto pronto para o Telegram.
+  Não guarda estado: cada pedido mostra todos os sinais válidos no momento."""
+  agora_utc = pd.Timestamp.now(tz='UTC')
+  agora_br = agora_utc.tz_convert(FUSO_BR).strftime('%H:%M')
+  print(f'[{agora_br}] Rodando análises a pedido...')
+  sinais, sem_dados = [], []
+  for ativo in ATIVOS:
+    sinais.extend(analisar_par(ativo, agora_utc, sem_dados))
+  print(f'{len(sinais)} sinais, {len(sem_dados)} ativos sem dados atuais.')
+  return montar_mensagem(sinais, agora_br, sem_dados)
 
 
 if __name__ == '__main__':
-  executar_varredura()
+  # Execução manual (sem Telegram): mostra o resultado no terminal
+  print(rodar_analises())

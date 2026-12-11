@@ -34,12 +34,11 @@ VELA_MAX_ATRASO_MIN = 12  # Ignora o ativo se a última vela fechada for mais ve
 TENTATIVAS_DOWNLOAD = 3
 
 # ==========================================
-# RADARES DE RETRAÇÃO M5 (pré-alerta: entrada no toque do nível na vela em formação)
+# RADARES DE RETRAÇÃO M5 (sinal pela formação do padrão, sem depender do toque)
 # Níveis no estilo do indicador RETRACAOST: topos/fundos fractais (2 velas de cada lado)
 # e máximas/mínimas de 10, 30, 60, 100, 150 e 200 velas.
 # ==========================================
 # Parâmetros (medidos em "velas médias" = amplitude média das últimas 20 velas)
-ALCANCE = 0.6            # preço atual a no máximo 1 vela média do nível
 TOL_NIVEL = 0.30         # tolerância para considerar dois toques no mesmo nível
 FATOR_V = 1.5            # profundidade mínima do "V" de cada lado do topo/fundo
 FR_IDADE_MIN = 36        # falso rompimento: nível com pelo menos 3h (36 velas)...
@@ -99,15 +98,15 @@ def analisar_niveis(df):
     return []
   preco = c[-1]
   sinais = []
-  usados = set()
 
   for lado in ('topo', 'fundo'):
     sentido = 1 if lado == 'topo' else -1  # topo -> PUT, fundo -> CALL
     ext = h if lado == 'topo' else l
 
-    def no_alcance(nivel):
-      dist = (nivel - preco) * sentido
-      return 0 < dist <= ALCANCE * mv
+    def lado_certo(nivel):
+      # O sinal vale pela formação do padrão, sem exigir que o preço esteja perto do nível;
+      # só confere que o preço ainda está do lado de dentro (não rompeu).
+      return (nivel - preco) * sentido > 0
 
     def intacto(desde, nivel, folga=0.0):
       if desde >= n:
@@ -118,13 +117,11 @@ def analisar_niveis(df):
 
     # ---- Radar 2: falso rompimento de topo/fundo com 3h+ ----
     cand = [i for i in piv if FR_IDADE_MIN <= n - 1 - i <= FR_IDADE_MAX
-            and _em_v(h, l, i, lado, mv) and intacto(i + 1, ext[i]) and no_alcance(ext[i])]
+            and _em_v(h, l, i, lado, mv) and intacto(i + 1, ext[i]) and lado_certo(ext[i])]
     if cand:
       i = min(cand, key=lambda k: abs(ext[k] - preco))
       sinais.append({'radar': 'FR', 'lado': lado, 'nivel': ext[i], 'ref': df.index[i],
                      })
-      usados.add(lado)
-      continue
 
     # ---- Radar 3: duplo topo/fundo em V -> terceiro toque ----
     rec = [i for i in piv if n - 1 - i <= DT_JANELA and _em_v(h, l, i, lado, mv)]
@@ -137,7 +134,7 @@ def analisar_niveis(df):
         meio = l[a:b+1].min() if lado == 'topo' else h[a:b+1].max()
         if abs(nivel - meio) < DT_RECUO * mv:
           continue
-        if not intacto(a + 1, nivel, TOL_NIVEL * mv * 0.5) or not no_alcance(nivel):
+        if not intacto(a + 1, nivel, TOL_NIVEL * mv * 0.5) or not lado_certo(nivel):
           continue
         achou = (a, b, nivel)
         break
@@ -147,8 +144,6 @@ def analisar_niveis(df):
       a, b, nivel = achou
       sinais.append({'radar': 'DT', 'lado': lado, 'nivel': nivel, 'ref': df.index[a],
                      't1': df.index[a], 't2': df.index[b]})
-      usados.add(lado)
-      continue
 
     # ---- Radar 1: lateral com muito pavio -> toque na borda ----
     cx_h, cx_l, cx_c = h[-LAT_VELAS:], l[-LAT_VELAS:], c[-LAT_VELAS:]
@@ -160,7 +155,7 @@ def analisar_niveis(df):
     rejeitou = toque & ((nivel - cx_c) * sentido >= TOL_NIVEL * mv * 0.5)
     corpo = np.abs(o - c)[-10:]
     pavio = ((amp[-10:] - corpo) / np.where(amp[-10:] == 0, 1, amp[-10:])).mean()
-    if toque.sum() >= LAT_TOQUES_MIN and rejeitou.sum() >= LAT_TOQUES_MIN and pavio >= LAT_PAVIO_MIN and no_alcance(nivel):
+    if toque.sum() >= LAT_TOQUES_MIN and rejeitou.sum() >= LAT_TOQUES_MIN and pavio >= LAT_PAVIO_MIN and lado_certo(nivel):
       sinais.append({'radar': 'LAT', 'lado': lado, 'nivel': nivel, 'ref': None,
                      'toques': int(toque.sum()), 'pavio': pavio})
   for s in sinais:
@@ -269,8 +264,8 @@ def somente_velas_fechadas(df, agora_utc):
 
 NOMES_RADAR = {
     'FR': '⚡ Falso rompimento (topo/fundo de 3h+)',
-    'DT': '🔁 Topo/fundo duplo em V → 3º toque',
-    'LAT': '📦 Lateral com pavios → borda',
+    'DT': '🔁 Topo/fundo duplo em V',
+    'LAT': '📦 Lateral com pavios',
 }
 
 
@@ -326,9 +321,9 @@ def montar_mensagem(sinais, agora_br, sem_dados=()):
   if not sinais:
     return f"🔎 Análise concluída ({agora_br}): nenhuma oportunidade agora.{rodape_dados}"
 
-  ordem = {'FR': 0, 'DT': 1, 'LAT': 2}
+  ordem = {'DT': 0, 'LAT': 1, 'FR': 2}
   sinais = sorted(sinais, key=lambda s: ordem[s['radar']])
-  texto = f"🎯 *RETRAÇÃO M5* — vela das {sinais[0]['entrada']}\n\n"
+  texto = f"🎯 *SINAIS M5* — análise das {agora_br}\n\n"
   for s in sinais:
     direcao = '🔴 PUT' if s['lado'] == 'topo' else '🟢 CALL'
     if s['radar'] == 'FR':
@@ -339,12 +334,12 @@ def montar_mensagem(sinais, agora_br, sem_dados=()):
       detalhe = f"{s['toques']} pavios no nível, pavio médio {s['pavio']:.0%}"
     conf = f"\n├ Confluência: {', '.join(s['conf'])}" if s['conf'] else ''
     texto += (
-        f"📊 *{s['par']}* — {direcao} no toque em `{s['nivel_txt']}`\n"
+        f"📊 *{s['par']}* — {direcao}\n"
         f"├ {NOMES_RADAR[s['radar']]}\n"
         f"├ {detalhe}{conf}\n"
-        f"└ Preço agora: `{s['preco_txt']}`\n\n"
+        f"└ Nível: `{s['nivel_txt']}` · Preço agora: `{s['preco_txt']}`\n\n"
     )
-  texto += '_Entre só se o preço tocar o nível nesta vela. Confira o nível no gráfico e o payout na DayProfit._'
+  texto += '_Confira o padrão no gráfico e o payout na DayProfit._'
   return texto + rodape_dados
 
 

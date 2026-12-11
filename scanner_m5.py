@@ -53,6 +53,7 @@ LAT_VELAS = 12           # lateral: caixa da última 1h (12 velas)
 LAT_ALTURA_MAX = 3.5     # altura máxima da caixa
 LAT_TOQUES_MIN = 4       # pavios encostando no nível (backtest 60d: 3 -> 4 corta ~34% dos alertas de lateral)
 LAT_PAVIO_MIN = 0.35     # pavio médio das últimas 10 velas
+LAT_DESLIGADO = {'EURUSD=X', 'AUDUSD=X', 'NZDUSD=X'}  # feed do Yahoo sem pavio nesses pares: lateral desligada
 
 
 def _fractais(h, l, lado):
@@ -313,6 +314,8 @@ def analisar_par(ticker, agora_utc):
       return []
 
     sinais = analisar_niveis(df.tail(250))
+    if ticker in LAT_DESLIGADO:
+      sinais = [s for s in sinais if s['radar'] != 'LAT']
     casas = 3 if df['Close'].iloc[-1] > 20 else 5
     for s in sinais:
       s['par'] = formatar_nome(ticker)

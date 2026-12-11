@@ -3,6 +3,7 @@ import json
 import os
 import time
 
+import numpy as np
 import pandas as pd
 import requests
 import yfinance as yf
@@ -20,7 +21,7 @@ ATIVOS = [
     # Pares Cruzados (Minors / Cruzamentos)
     'EURJPY=X', 'GBPJPY=X', 'AUDJPY=X', 'CADJPY=X', 'CHFJPY=X', 'NZDJPY=X',
     'EURGBP=X', 'EURAUD=X', 'EURCAD=X', 'EURCHF=X', 'GBPAUD=X', 'GBPCAD=X',
-    'GBPCHF=X', 'AUDCAD=X', 'AUDCHF=X', 'AUDNZD=X',
+    'GBPCHF=X', 'AUDCAD=X', 'AUDCHF=X', 'AUDNZD=X', 'NZDCAD=X',
     # Ouro e Cripto (Mercado Aberto)
     'GC=F', 'BTC-USD', 'ETH-USD',
 ]
@@ -35,34 +36,140 @@ RETER_ESTADO_HORAS = 24
 TENTATIVAS_DOWNLOAD = 3
 
 # ==========================================
-# PARÂMETROS - RADAR 1 (LATERAL + PAVIO + RSI)
+# RADARES DE RETRAÇÃO M5 (pré-alerta: entrada no toque do nível na vela em formação)
+# Níveis no estilo do indicador RETRACAOST: topos/fundos fractais (2 velas de cada lado)
+# e máximas/mínimas de 10, 30, 60, 100, 150 e 200 velas.
 # ==========================================
-MINIMO_PAVIO = 0.65  # 65% de pavio médio nas últimas 5 velas
-FATOR_LATERAL = 3.5  # Filtro de consolidação (quanto menor, mais travado)
-RSI_SOBRECOMPRA = 70  # Nível para PUT
-RSI_SOBREVENDA = 30  # Nível para CALL
-MARGEM_TOQUE = 0.15  # Tolerância de 15% nas extremidades do canal
+# Parâmetros (medidos em "velas médias" = amplitude média das últimas 20 velas)
+ALCANCE = 0.6            # preço atual a no máximo 1 vela média do nível
+TOL_NIVEL = 0.30         # tolerância para considerar dois toques no mesmo nível
+FATOR_V = 1.5            # profundidade mínima do "V" de cada lado do topo/fundo
+FR_IDADE_MIN = 36        # falso rompimento: nível com pelo menos 3h (36 velas)...
+FR_IDADE_MAX = 72        # ...e no máximo 6h
+DT_JANELA = 36           # duplo topo/fundo: os dois toques nas últimas 3h
+DT_SEPARACAO = 4         # mínimo de velas entre os dois toques
+DT_RECUO = 2.0           # recuo mínimo entre os dois toques
+LAT_VELAS = 12           # lateral: caixa da última 1h (12 velas)
+LAT_ALTURA_MAX = 3.5     # altura máxima da caixa
+LAT_TOQUES_MIN = 3       # pavios encostando no nível
+LAT_PAVIO_MIN = 0.35     # pavio médio das últimas 10 velas
 
-# ==========================================
-# PARÂMETROS - RADAR 2 (FALSO ROMPIMENTO 3H - CALIBRADO)
-# ==========================================
-VELAS_MIN_3H = 32  # 2h40 atrás
-VELAS_MAX_3H = 40  # 3h20 atrás
-PAVIO_DIR_ROMPIMENTO = 0.50  # 50% da vela precisa ser pavio EXCLUSIVAMENTE na ponta rompida
-FATOR_RECUO_PICO = 2.5  # Recuo mínimo de 2.5x a vela média para formar pico pontudo
-RSI_ROMPIMENTO_ALTA = 65  # Exige exaustão mínima no topo
-RSI_ROMPIMENTO_BAIXA = 35  # Exige exaustão mínima no fundo
 
-# ==========================================
-# PARÂMETROS - RADAR 3 (DUPLO TOPO / DUPLO FUNDO)
-# ==========================================
-DT_VELAS_MIN = 6  # Topo/fundo anterior entre 30 min...
-DT_VELAS_MAX = 30  # ...e 2h30 atrás
-DT_TOLERANCIA = 0.35  # Distância máxima do nível, em velas médias
-DT_RECUO_MIN = 2.0  # Recuo mínimo entre os dois toques, em velas médias
-DT_PAVIO_MIN = 0.40  # Pavio de rejeição mínimo na vela do segundo toque
-DT_RSI_TOPO = 60  # RSI mínimo no duplo topo (PUT)
-DT_RSI_FUNDO = 40  # RSI máximo no duplo fundo (CALL)
+def _fractais(h, l, lado):
+  """Mesma regra do indicador RETRACAOST: vela maior/menor que as 2 anteriores e as 2 seguintes."""
+  idx = []
+  for i in range(2, len(h) - 2):
+    if lado == 'topo':
+      if h[i] >= h[i-1] and h[i] >= h[i-2] and h[i] >= h[i+1] and h[i] >= h[i+2]:
+        idx.append(i)
+    else:
+      if l[i] <= l[i-1] and l[i] <= l[i-2] and l[i] <= l[i+1] and l[i] <= l[i+2]:
+        idx.append(i)
+  return idx
+
+
+def _em_v(h, l, i, lado, mv):
+  a, b = max(0, i - 6), min(len(h), i + 7)
+  if lado == 'topo':
+    return h[i] - l[a:i].min() >= FATOR_V * mv and h[i] - l[i+1:b].min() >= FATOR_V * mv
+  return h[a:i].max() - l[i] >= FATOR_V * mv and h[i+1:b].max() - l[i] >= FATOR_V * mv
+
+
+def confluencia(df, nivel, mv):
+  """Linhas HH/LL do indicador (10, 30, 60, 100, 150, 200 velas) que coincidem com o nível."""
+  nomes = []
+  for n in (10, 30, 60, 100, 150, 200):
+    if len(df) > n:
+      if abs(df['High'].iloc[-n-1:-1].max() - nivel) <= TOL_NIVEL * mv:
+        nomes.append(f'HH{n}')
+      if abs(df['Low'].iloc[-n-1:-1].min() - nivel) <= TOL_NIVEL * mv:
+        nomes.append(f'LL{n}')
+  return nomes
+
+
+def analisar_niveis(df):
+  """df = velas M5 já fechadas. Retorna lista de sinais (pré-alerta para retração M5 na próxima vela)."""
+  if len(df) < FR_IDADE_MAX + 10:
+    return []
+  h, l = df['High'].values, df['Low'].values
+  o, c = df['Open'].values, df['Close'].values
+  n = len(df)
+  amp = h - l
+  mv = amp[-20:].mean()
+  if mv <= 0:
+    return []
+  preco = c[-1]
+  sinais = []
+  usados = set()
+
+  for lado in ('topo', 'fundo'):
+    sentido = 1 if lado == 'topo' else -1  # topo -> PUT, fundo -> CALL
+    ext = h if lado == 'topo' else l
+
+    def no_alcance(nivel):
+      dist = (nivel - preco) * sentido
+      return 0 < dist <= ALCANCE * mv
+
+    def intacto(desde, nivel, folga=0.0):
+      if desde >= n:
+        return True
+      return (ext[desde:] * sentido).max() < (nivel + folga * sentido) * sentido
+
+    piv = _fractais(h, l, lado)
+
+    # ---- Radar 2: falso rompimento de topo/fundo com 3h+ ----
+    cand = [i for i in piv if FR_IDADE_MIN <= n - 1 - i <= FR_IDADE_MAX
+            and _em_v(h, l, i, lado, mv) and intacto(i + 1, ext[i]) and no_alcance(ext[i])]
+    if cand:
+      i = min(cand, key=lambda k: abs(ext[k] - preco))
+      sinais.append({'radar': 'FR', 'lado': lado, 'nivel': ext[i], 'ref': df.index[i],
+                     })
+      usados.add(lado)
+      continue
+
+    # ---- Radar 3: duplo topo/fundo em V -> terceiro toque ----
+    rec = [i for i in piv if n - 1 - i <= DT_JANELA and _em_v(h, l, i, lado, mv)]
+    achou = None
+    for b in reversed(rec):
+      for a in reversed([k for k in rec if k <= b - DT_SEPARACAO]):
+        if abs(ext[a] - ext[b]) > TOL_NIVEL * mv:
+          continue
+        nivel = max(ext[a], ext[b]) if lado == 'topo' else min(ext[a], ext[b])
+        meio = l[a:b+1].min() if lado == 'topo' else h[a:b+1].max()
+        if abs(nivel - meio) < DT_RECUO * mv:
+          continue
+        if not intacto(a + 1, nivel, TOL_NIVEL * mv * 0.5) or not no_alcance(nivel):
+          continue
+        achou = (a, b, nivel)
+        break
+      if achou:
+        break
+    if achou:
+      a, b, nivel = achou
+      sinais.append({'radar': 'DT', 'lado': lado, 'nivel': nivel, 'ref': df.index[a],
+                     't1': df.index[a], 't2': df.index[b]})
+      usados.add(lado)
+      continue
+
+    # ---- Radar 1: lateral com muito pavio -> toque na borda ----
+    cx_h, cx_l, cx_c = h[-LAT_VELAS:], l[-LAT_VELAS:], c[-LAT_VELAS:]
+    if cx_h.max() - cx_l.min() > LAT_ALTURA_MAX * mv:
+      continue
+    cx_ext = cx_h if lado == 'topo' else cx_l
+    nivel = cx_ext.max() if lado == 'topo' else cx_ext.min()
+    toque = np.abs(cx_ext - nivel) <= TOL_NIVEL * mv
+    rejeitou = toque & ((nivel - cx_c) * sentido >= TOL_NIVEL * mv * 0.5)
+    corpo = np.abs(o - c)[-10:]
+    pavio = ((amp[-10:] - corpo) / np.where(amp[-10:] == 0, 1, amp[-10:])).mean()
+    if toque.sum() >= LAT_TOQUES_MIN and rejeitou.sum() >= LAT_TOQUES_MIN and pavio >= LAT_PAVIO_MIN and no_alcance(nivel):
+      sinais.append({'radar': 'LAT', 'lado': lado, 'nivel': nivel, 'ref': None,
+                     'toques': int(toque.sum()), 'pavio': pavio})
+  for s in sinais:
+    s['conf'] = confluencia(df, s['nivel'], mv)
+    s['mv'] = mv
+    s['preco'] = preco
+  return sinais
+
 
 FUSO_BR = timezone(timedelta(hours=-3))
 
@@ -177,194 +284,47 @@ def somente_velas_fechadas(df, agora_utc):
   fechamento = df.index + pd.Timedelta(minutes=TIMEFRAME_MIN)
   return df[fechamento <= agora_utc]
 
+NOMES_RADAR = {
+    'FR': '⚡ Falso rompimento (topo/fundo de 3h+)',
+    'DT': '🔁 Topo/fundo duplo em V → 3º toque',
+    'LAT': '📦 Lateral com pavios → borda',
+}
+
+
+def hora_br(ts):
+  return pd.Timestamp(ts).tz_convert(FUSO_BR).strftime('%H:%M')
+
 
 def analisar_par(ticker, agora_utc):
   try:
     df = baixar_velas(ticker)
     if df is None:
       print(f'{ticker}: sem dados.')
-      return None, None, None
-
+      return []
     df = df.dropna(subset=['Open', 'High', 'Low', 'Close'])
-    df['RSI'] = calcular_rsi(df['Close'], periodo=14)
     df = somente_velas_fechadas(df, agora_utc)
-    if len(df) < 55:
-      return None, None, None
+    if len(df) < FR_IDADE_MAX + 10:
+      return []
 
-    df_hist = df.tail(50).copy()
-    ultima_vela = df_hist.iloc[-1]
-    hora_vela = df_hist.index[-1]
-
-    # Dado atrasado/travado (mercado fechado, Yahoo atrasado) -> não gera sinal velho
+    hora_vela = df.index[-1]
     fechamento_ultima = hora_vela + pd.Timedelta(minutes=TIMEFRAME_MIN)
     if agora_utc - fechamento_ultima > pd.Timedelta(minutes=VELA_MAX_ATRASO_MIN):
       print(f'{ticker}: última vela fechada às {fechamento_ultima} (atrasada), ignorando.')
-      return None, None, None
+      return []
 
-    df_hist['amplitude'] = df_hist['High'] - df_hist['Low']
-    df_hist['corpo'] = (df_hist['Open'] - df_hist['Close']).abs()
-    df_hist['pavios'] = df_hist['amplitude'] - df_hist['corpo']
-    df_hist['prop_pavio'] = df_hist['pavios'] / df_hist['amplitude'].replace(0, 1)
-    ultima_vela = df_hist.iloc[-1]
-
-    nome_ativo = formatar_nome(ticker)
-    hora_vela_br = hora_vela.tz_convert(FUSO_BR).strftime('%H:%M')
-    chave_vela = hora_vela.isoformat()
-
-    # ---------------------------------------------------------
-    # RADAR 1: LATERALIDADE + PAVIO + RSI + TOQUE NA BORDA
-    # ---------------------------------------------------------
-    sinal_lateral = None
-    df_20 = df_hist.tail(20)
-    media_pavio = df_20.tail(5)['prop_pavio'].mean()
-    topo_20 = df_20['High'].max()
-    fundo_20 = df_20['Low'].min()
-    altura_caixa = topo_20 - fundo_20
-    media_vela = df_20['amplitude'].mean()
-    ultimo_rsi = ultima_vela['RSI']
-
-    if altura_caixa > 0 and pd.notna(ultimo_rsi):
-      esta_lateral = altura_caixa <= (media_vela * FATOR_LATERAL)
-      muito_pavio = media_pavio >= MINIMO_PAVIO
-      zona_tolerancia = altura_caixa * MARGEM_TOQUE
-
-      tocou_topo = ultima_vela['High'] >= (topo_20 - zona_tolerancia)
-      tocou_fundo = ultima_vela['Low'] <= (fundo_20 + zona_tolerancia)
-
-      direcao_lat = None
-      if tocou_topo and ultimo_rsi >= RSI_SOBRECOMPRA:
-        direcao_lat = '🔴 TOQUE NO TOPO + SOBRECOMPRA (Possível PUT)'
-      elif tocou_fundo and ultimo_rsi <= RSI_SOBREVENDA:
-        direcao_lat = '🟢 TOQUE NO FUNDO + SOBREVENDA (Possível CALL)'
-
-      if esta_lateral and muito_pavio and direcao_lat:
-        sinal_lateral = {
-            'chave': f'LAT|{ticker}|{chave_vela}',
-            'par': nome_ativo,
-            'vela': hora_vela_br,
-            'pavio': round(media_pavio * 100, 1),
-            'rsi': round(ultimo_rsi, 1),
-            'direcao': direcao_lat,
-            'topo': round(topo_20, 5),
-            'fundo': round(fundo_20, 5),
-        }
-
-    # ---------------------------------------------------------
-    # RADAR 2: FALSO ROMPIMENTO DE TOPO/FUNDO ISOLADO (~3 HORAS)
-    # ---------------------------------------------------------
-    sinal_falso_rompimento = None
-
-    janela_3h = df_hist.iloc[-VELAS_MAX_3H:-VELAS_MIN_3H]
-    janela_meio = df_hist.iloc[-(VELAS_MIN_3H - 1):-1]
-
-    topo_3h = janela_3h['High'].max()
-    fundo_3h = janela_3h['Low'].min()
-
-    # 1. Garante isolamento (preço não rompeu no meio do caminho)
-    topo_isolado = janela_meio['High'].max() < topo_3h
-    fundo_isolado = janela_meio['Low'].min() > fundo_3h
-
-    # 2. Garante que o pico de 3h é "pontudo" (houve recuo claro no meio do caminho)
-    distancia_recuo_topo = topo_3h - janela_meio['Low'].min()
-    distancia_recuo_fundo = janela_meio['High'].max() - fundo_3h
-
-    pico_topo_valido = topo_isolado and distancia_recuo_topo >= media_vela * FATOR_RECUO_PICO
-    pico_fundo_valido = fundo_isolado and distancia_recuo_fundo >= media_vela * FATOR_RECUO_PICO
-
-    # 3. Pavio EXCLUSIVO da ponta superior e inferior da última vela
-    amp_ultima = ultima_vela['amplitude']
-    if amp_ultima > 0 and pd.notna(ultimo_rsi):
-      pavio_superior = (ultima_vela['High'] - max(ultima_vela['Open'], ultima_vela['Close'])) / amp_ultima
-      pavio_inferior = (min(ultima_vela['Open'], ultima_vela['Close']) - ultima_vela['Low']) / amp_ultima
-
-      if (
-          pico_topo_valido
-          and ultima_vela['High'] > topo_3h
-          and ultima_vela['Close'] < topo_3h
-          and pavio_superior >= PAVIO_DIR_ROMPIMENTO
-          and ultimo_rsi >= RSI_ROMPIMENTO_ALTA
-      ):
-        sinal_falso_rompimento = {
-            'chave': f'ROMP|{ticker}|{chave_vela}',
-            'par': nome_ativo,
-            'vela': hora_vela_br,
-            'tipo': '🔴 FALSO ROMPIMENTO DE TOPO 3H (Possível PUT)',
-            'nivel': round(topo_3h, 5),
-            'pavio': round(pavio_superior * 100, 1),
-            'rsi': round(ultimo_rsi, 1),
-        }
-      elif (
-          pico_fundo_valido
-          and ultima_vela['Low'] < fundo_3h
-          and ultima_vela['Close'] > fundo_3h
-          and pavio_inferior >= PAVIO_DIR_ROMPIMENTO
-          and ultimo_rsi <= RSI_ROMPIMENTO_BAIXA
-      ):
-        sinal_falso_rompimento = {
-            'chave': f'ROMP|{ticker}|{chave_vela}',
-            'par': nome_ativo,
-            'vela': hora_vela_br,
-            'tipo': '🟢 FALSO ROMPIMENTO DE FUNDO 3H (Possível CALL)',
-            'nivel': round(fundo_3h, 5),
-            'pavio': round(pavio_inferior * 100, 1),
-            'rsi': round(ultimo_rsi, 1),
-        }
-
-    # ---------------------------------------------------------
-    # RADAR 3: DUPLO TOPO / DUPLO FUNDO (RETRAÇÃO M5)
-    # ---------------------------------------------------------
-    sinal_duplo = None
-    anteriores = df_hist.iloc[-(DT_VELAS_MAX + 1):-DT_VELAS_MIN]
-    recentes = df_hist.iloc[-DT_VELAS_MIN:-1]
-    tol = media_vela * DT_TOLERANCIA
-    if amp_ultima > 0 and pd.notna(ultimo_rsi) and media_vela > 0:
-      nivel_topo = anteriores['High'].max()
-      nivel_fundo = anteriores['Low'].min()
-      apos_topo = df_hist.loc[anteriores['High'].idxmax():].iloc[:-1]
-      apos_fundo = df_hist.loc[anteriores['Low'].idxmin():].iloc[:-1]
-      recuo_topo = nivel_topo - apos_topo['Low'].min()
-      recuo_fundo = apos_fundo['High'].max() - nivel_fundo
-
-      if (
-          abs(ultima_vela['High'] - nivel_topo) <= tol
-          and recentes['High'].max() < nivel_topo - tol * 0.5
-          and recuo_topo >= media_vela * DT_RECUO_MIN
-          and pavio_superior >= DT_PAVIO_MIN
-          and ultima_vela['Close'] < nivel_topo
-          and ultimo_rsi >= DT_RSI_TOPO
-      ):
-        sinal_duplo = {
-            'chave': f'DUPLO|{ticker}|{chave_vela}',
-            'par': nome_ativo,
-            'vela': hora_vela_br,
-            'tipo': '🔴 DUPLO TOPO (Possível PUT)',
-            'nivel': round(nivel_topo, 5),
-            'pavio': round(pavio_superior * 100, 1),
-            'rsi': round(ultimo_rsi, 1),
-        }
-      elif (
-          abs(ultima_vela['Low'] - nivel_fundo) <= tol
-          and recentes['Low'].min() > nivel_fundo + tol * 0.5
-          and recuo_fundo >= media_vela * DT_RECUO_MIN
-          and pavio_inferior >= DT_PAVIO_MIN
-          and ultima_vela['Close'] > nivel_fundo
-          and ultimo_rsi <= DT_RSI_FUNDO
-      ):
-        sinal_duplo = {
-            'chave': f'DUPLO|{ticker}|{chave_vela}',
-            'par': nome_ativo,
-            'vela': hora_vela_br,
-            'tipo': '🟢 DUPLO FUNDO (Possível CALL)',
-            'nivel': round(nivel_fundo, 5),
-            'pavio': round(pavio_inferior * 100, 1),
-            'rsi': round(ultimo_rsi, 1),
-        }
-
-    return sinal_lateral, sinal_falso_rompimento, sinal_duplo
+    sinais = analisar_niveis(df.tail(250))
+    casas = 3 if df['Close'].iloc[-1] > 20 else 5
+    for s in sinais:
+      s['par'] = formatar_nome(ticker)
+      s['entrada'] = hora_br(fechamento_ultima)
+      s['chave'] = f"{s['radar']}|{ticker}|{s['lado']}|{round(s['nivel'], casas)}"
+      s['nivel_txt'] = f"{s['nivel']:.{casas}f}"
+      s['preco_txt'] = f"{s['preco']:.{casas}f}"
+    return sinais
 
   except Exception as e:
     print(f'Erro ao analisar {ticker}: {e}')
-    return None, None, None
+    return []
 
 
 def executar_varredura():
@@ -381,65 +341,44 @@ def executar_varredura():
       estado[chave_aviso] = datetime.now(timezone.utc).isoformat()
       print('Aviso diário enviado: Scanner ativo ✅')
 
-  lista_laterais = []
-  lista_rompimentos = []
-  lista_duplos = []
-
+  novos = []
   for ativo in ATIVOS:
-    res_lat, res_romp, res_duplo = analisar_par(ativo, agora_utc)
-    for sinal, lista in ((res_lat, lista_laterais), (res_romp, lista_rompimentos), (res_duplo, lista_duplos)):
-      if not sinal:
-        continue
+    for sinal in analisar_par(ativo, agora_utc):
       if sinal['chave'] in estado:
-        print(f"Sinal repetido ignorado: {sinal['chave']}")
+        print(f"Nível já avisado: {sinal['chave']}")
         continue
-      lista.append(sinal)
+      novos.append(sinal)
 
-  mensagens_para_enviar = []
-
-  if lista_laterais:
-    msg1 = f'🎯 *CONFLUÊNCIA LATERAL M5 (BORDA + PAVIO + RSI)*\n⏰ Horário: {agora_br}\n\n'
-    for item in lista_laterais:
-      msg1 += (
-          f"📊 *{item['par']}* (vela {item['vela']})\n"
-          f"├ {item['direcao']}\n"
-          f"├ RSI: *{item['rsi']}* | Pavio médio: *{item['pavio']}%*\n"
-          f"├ Resistência: `{item['topo']}`\n"
-          f"└ Suporte: `{item['fundo']}`\n\n"
-      )
-    mensagens_para_enviar.append(msg1)
-
-  if lista_rompimentos:
-    msg2 = f'⚡ *FALSO ROMPIMENTO M5 (ZONA ISOLADA ~3H)*\n⏰ Horário: {agora_br}\n\n'
-    for item in lista_rompimentos:
-      msg2 += (
-          f"📊 *{item['par']}* (vela {item['vela']})\n"
-          f"├ {item['tipo']}\n"
-          f"├ Zona 3H: `{item['nivel']}`\n"
-          f"└ Pavio ponta: *{item['pavio']}%* | RSI: *{item['rsi']}*\n\n"
-      )
-    mensagens_para_enviar.append(msg2)
-
-  if lista_duplos:
-    msg3 = f'🔁 *DUPLO TOPO / FUNDO M5 (RETRAÇÃO)*\n⏰ Horário: {agora_br}\n\n'
-    for item in lista_duplos:
-      msg3 += (
-          f"📊 *{item['par']}* (vela {item['vela']})\n"
-          f"├ {item['tipo']}\n"
-          f"├ Nível: `{item['nivel']}`\n"
-          f"└ Pavio: *{item['pavio']}%* | RSI: *{item['rsi']}*\n\n"
-      )
-    mensagens_para_enviar.append(msg3)
-
-  if mensagens_para_enviar:
-    texto_final = '\n'.join(mensagens_para_enviar) + '_Confira o payout na DayProfit antes de entrar._'
-    if enviar_telegram(texto_final):
-      agora_iso = datetime.now(timezone.utc).isoformat()
-      for item in lista_laterais + lista_rompimentos + lista_duplos:
-        estado[item['chave']] = agora_iso
-    print(f'✅ Alerta enviado! ({len(lista_laterais)} laterais, {len(lista_rompimentos)} falsos rompimentos, {len(lista_duplos)} duplos)')
-  else:
+  if not novos:
     print(f'🔎 Varredura M5 concluída ({agora_br}): Nenhuma oportunidade agora.')
+    salvar_estado(estado)
+    return
+
+  ordem = {'FR': 0, 'DT': 1, 'LAT': 2}
+  novos.sort(key=lambda s: ordem[s['radar']])
+  texto = f"🎯 *RETRAÇÃO M5* — vela das {novos[0]['entrada']}\n\n"
+  for s in novos:
+    direcao = '🔴 PUT' if s['lado'] == 'topo' else '🟢 CALL'
+    if s['radar'] == 'FR':
+      detalhe = f"{'Topo' if s['lado'] == 'topo' else 'Fundo'} das {hora_br(s['ref'])}, intacto desde então"
+    elif s['radar'] == 'DT':
+      detalhe = f"Toques às {hora_br(s['t1'])} e {hora_br(s['t2'])}"
+    else:
+      detalhe = f"{s['toques']} pavios no nível, pavio médio {s['pavio']:.0%}"
+    conf = f"\n├ Confluência: {', '.join(s['conf'])}" if s['conf'] else ''
+    texto += (
+        f"📊 *{s['par']}* — {direcao} no toque em `{s['nivel_txt']}`\n"
+        f"├ {NOMES_RADAR[s['radar']]}\n"
+        f"├ {detalhe}{conf}\n"
+        f"└ Preço agora: `{s['preco_txt']}`\n\n"
+    )
+  texto += '_Entre só se o preço tocar o nível nesta vela. Confira o nível no gráfico e o payout na DayProfit._'
+
+  if enviar_telegram(texto):
+    agora_iso = datetime.now(timezone.utc).isoformat()
+    for s in novos:
+      estado[s['chave']] = agora_iso
+    print(f'✅ Alerta enviado! ({len(novos)} sinais)')
 
   salvar_estado(estado)
 

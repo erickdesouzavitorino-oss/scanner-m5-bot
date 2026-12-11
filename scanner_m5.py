@@ -51,7 +51,7 @@ DT_SEPARACAO = 4         # mínimo de velas entre os dois toques
 DT_RECUO = 2.0           # recuo mínimo entre os dois toques
 LAT_VELAS = 12           # lateral: caixa da última 1h (12 velas)
 LAT_ALTURA_MAX = 3.5     # altura máxima da caixa
-LAT_TOQUES_MIN = 3       # pavios encostando no nível
+LAT_TOQUES_MIN = 4       # pavios encostando no nível (backtest 60d: 3 -> 4 corta ~34% dos alertas de lateral)
 LAT_PAVIO_MIN = 0.35     # pavio médio das últimas 10 velas
 
 

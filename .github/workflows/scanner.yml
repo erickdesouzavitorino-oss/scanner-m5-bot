@@ -7,6 +7,10 @@ on:
   # Para desligar: cancele a execução em andamento (cancelar não dispara a próxima)
   # ou desative o workflow em Actions.
   workflow_dispatch:
+    inputs:
+      duracao:
+        description: 'Minutos de escuta desta execução'
+        default: '55'
 
 # Só uma escuta por vez (duas escutas disputariam as mesmas mensagens do Telegram)
 concurrency:
@@ -38,7 +42,7 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
-          DURACAO_MIN: '55'
+          DURACAO_MIN: ${{ inputs.duracao || '55' }}
         run: python -u bot_telegram.py
 
       - name: Religar a escuta (próxima execução)

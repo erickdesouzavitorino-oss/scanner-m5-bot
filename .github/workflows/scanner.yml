@@ -1,15 +1,21 @@
 name: Bot Telegram - Rodar análises
 
 on:
-  # Disparado pelo cron-job.org uma vez por hora. Cada execução escuta o comando
-  # "Rodar análises" no Telegram por 55 minutos e responde com os sinais na hora.
-  # Não envia mais alertas automáticos.
+  # Fica ligado direto: cada execução escuta o comando "Rodar análises" no Telegram
+  # por 55 minutos e, ao terminar, dispara a próxima sozinha. O cron-job.org (ou o
+  # botão "Run workflow") só serve para religar se a corrente parar.
+  # Para desligar: cancele a execução em andamento (cancelar não dispara a próxima)
+  # ou desative o workflow em Actions.
   workflow_dispatch:
 
 # Só uma escuta por vez (duas escutas disputariam as mesmas mensagens do Telegram)
 concurrency:
   group: bot-telegram
   cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
 
 jobs:
   bot:
@@ -34,3 +40,10 @@ jobs:
           CHAT_ID: ${{ secrets.CHAT_ID }}
           DURACAO_MIN: '55'
         run: python -u bot_telegram.py
+
+      - name: Religar a escuta (próxima execução)
+        # Roda se a escuta terminou normalmente ou com erro; não roda se a execução foi cancelada.
+        if: success() || failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run scanner.yml --ref main --repo "${{ github.repository }}"

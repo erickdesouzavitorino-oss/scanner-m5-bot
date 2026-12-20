@@ -24,8 +24,8 @@ TECLADO = {
 }
 
 AJUDA = (
-    'Toque em *Rodar análises* (ou envie /rodar\\_analises) e eu rodo os radares '
-    'de falso rompimento, topo/fundo duplo e lateral nos ativos agora.'
+    'Toque em *Rodar análises* (ou envie /rodar\\_analises) e eu rodo a análise '
+    'de lateral com pavios nos ativos agora.'
 )
 
 

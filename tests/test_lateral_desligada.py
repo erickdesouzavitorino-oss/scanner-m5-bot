@@ -27,9 +27,8 @@ def sinais_falsos(df):
   nivel = df['Close'].iloc[-1]
   return [
       {'radar': 'LAT', 'lado': 'topo', 'nivel': nivel + 0.0005, 'ref': None,
-       'toques': 4, 'pavio': 0.5, 'preco': nivel, 'mv': 0.002, 'conf': []},
-      {'radar': 'FR', 'lado': 'fundo', 'nivel': nivel - 0.0005, 'ref': df.index[0],
-       'preco': nivel, 'mv': 0.002, 'conf': []},
+       'toques': 5, 'oposta': 2, 'pavio': 0.5, 'rsi': 60.0, 'dist': 0.1,
+       'caixa': (nivel - 0.002, nivel + 0.0005), 'preco': nivel, 'mv': 0.002, 'conf': []},
   ]
 
 
@@ -51,12 +50,10 @@ def test_desligados_estao_na_lista_de_ativos():
 @pytest.mark.parametrize('ticker', DESLIGADOS)
 def test_lateral_desligada(scanner_simulado, ticker):
   radares = [s['radar'] for s in sc.analisar_par(ticker, AGORA)]
-  assert 'LAT' not in radares
-  assert 'FR' in radares  # os outros radares continuam ligados
+  assert radares == []
 
 
 @pytest.mark.parametrize('ticker', LIGADOS)
 def test_lateral_ligada_nos_demais(scanner_simulado, ticker):
   radares = [s['radar'] for s in sc.analisar_par(ticker, AGORA)]
-  assert 'LAT' in radares
-  assert 'FR' in radares
+  assert radares == ['LAT']

@@ -36,6 +36,15 @@ def sinais_falsos(df):
 def scanner_simulado(monkeypatch):
   monkeypatch.setattr(sc, 'baixar_velas', lambda ticker: velas_frescas())
   monkeypatch.setattr(sc, 'analisar_niveis', sinais_falsos)
+  monkeypatch.setattr(sc, 'analisar_par_lateral', pares_falsos)
+
+
+def pares_falsos(df):
+  nivel = df['Close'].iloc[-1]
+  return [{'radar': 'PAR', 'lado': 'caixa', 'nivel': nivel + 0.0005, 'ref': None,
+           'toques': 4, 'oposta': 4, 'pavio': 0.75, 'desloc': 0.1, 'posicao': 0.5,
+           'dist': 0.25, 'caixa': (nivel - 0.0005, nivel + 0.0005), 'preco': nivel,
+           'mv': 0.0004, 'conf': []}]
 
 
 def test_lista_de_desligados_e_exatamente_os_tres_pares():
@@ -56,4 +65,4 @@ def test_lateral_desligada(scanner_simulado, ticker):
 @pytest.mark.parametrize('ticker', LIGADOS)
 def test_lateral_ligada_nos_demais(scanner_simulado, ticker):
   radares = [s['radar'] for s in sc.analisar_par(ticker, AGORA)]
-  assert radares == ['LAT']
+  assert radares == ['LAT', 'PAR']

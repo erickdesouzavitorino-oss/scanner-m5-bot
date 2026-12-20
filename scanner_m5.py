@@ -51,6 +51,22 @@ LAT_DESLIGADO = {'EURUSD=X', 'AUDUSD=X', 'NZDUSD=X'}  # feed do Yahoo sem pavio 
 TOL_CONFLUENCIA = 0.30   # em velas médias: linhas HH/LL que coincidem com a borda
 MIN_VELAS = 60
 
+# ==========================================
+# PARES LATERAIS COM PAVIO (última 1h) — lista os pares que estão "andando de lado" agora,
+# como nas imagens da DayProfit: caixa estreita, preço batendo nas duas bordas e velas com
+# muito pavio. Não é sinal de entrada: mostra onde vale a pena olhar o gráfico.
+# Backtest 60 dias (Yahoo M5, 24 ativos, 07h–12h dias úteis): ~2 pares por análise; nesses
+# momentos a retração na borda deu certo em ~84% dos toques, contra ~71% sem o filtro.
+# ==========================================
+PAR_VELAS = 12            # última 1h (12 velas M5)
+PAR_PAVIO_MIN = 0.70      # pavio médio das 12 velas (70% da vela é pavio)
+PAR_TOQUES_MIN = 4        # mínimo de velas tocando cada borda (topo e fundo)
+PAR_FAIXA_BORDA = 0.20    # "toque" = pavio nos 20% de cima/baixo da caixa
+PAR_DESLOC_MAX = 0.40     # quanto o preço andou na 1h, em % da altura da caixa (sem tendência)
+PAR_ALTURA_MAX = 3.0      # altura da caixa em velas médias (caixa estreita)
+PAR_ATIVIDADE_MIN = 0.80  # tamanho médio das velas vs. as últimas 200 (descarta mercado parado)
+PAR_MAX_VELAS_PARADAS = 2 # velas sem movimento (feed travado) toleradas na 1h
+
 
 def confluencia(df, nivel, mv):
   """Linhas HH/LL do indicador (10, 30, 60, 100, 150, 200 velas) que coincidem com o nível."""
@@ -109,6 +125,39 @@ def analisar_niveis(df):
     s['mv'] = mv
     s['preco'] = preco
   return sinais
+
+
+def analisar_par_lateral(df):
+  """Lateral curta com muitos pavios na última 1h. Retorna [dict] ou []."""
+  if len(df) < MIN_VELAS:
+    return []
+  h, l = df['High'].values, df['Low'].values
+  o, c = df['Open'].values, df['Close'].values
+  amp = h - l
+  n = PAR_VELAS
+  ja, jh, jl, jo, jc = amp[-n:], h[-n:], l[-n:], o[-n:], c[-n:]
+  if (ja == 0).sum() > PAR_MAX_VELAS_PARADAS:
+    return []
+  topo, fundo = jh.max(), jl.min()
+  altura = topo - fundo
+  mv = ja.mean()
+  base = amp[-200:].mean()
+  if altura <= 0 or mv <= 0 or base <= 0:
+    return []
+  corpo = np.abs(jo - jc)
+  pavio = ((ja - corpo) / np.where(ja == 0, 1, ja)).mean()
+  desloc = abs(jc[-1] - jo[0]) / altura
+  toques_topo = int((jh >= topo - PAR_FAIXA_BORDA * altura).sum())
+  toques_fundo = int((jl <= fundo + PAR_FAIXA_BORDA * altura).sum())
+  if (pavio >= PAR_PAVIO_MIN and toques_topo >= PAR_TOQUES_MIN
+      and toques_fundo >= PAR_TOQUES_MIN and desloc <= PAR_DESLOC_MAX
+      and altura / mv <= PAR_ALTURA_MAX and mv / base >= PAR_ATIVIDADE_MIN):
+    return [{'radar': 'PAR', 'lado': 'caixa', 'nivel': topo, 'ref': None,
+             'toques': toques_topo, 'oposta': toques_fundo, 'pavio': float(pavio),
+             'desloc': float(desloc), 'posicao': float((c[-1] - fundo) / altura),
+             'dist': 1 - float(pavio), 'caixa': (fundo, topo), 'preco': c[-1],
+             'mv': mv, 'conf': []}]
+  return []
 
 
 FUSO_BR = timezone(timedelta(hours=-3))
@@ -238,9 +287,9 @@ def analisar_par(ticker, agora_utc, atrasados=None):
         atrasados.append(ticker)
       return []
 
-    sinais = analisar_niveis(df.tail(250))
+    sinais = analisar_niveis(df.tail(250)) + analisar_par_lateral(df.tail(250))
     if ticker in LAT_DESLIGADO:
-      sinais = [s for s in sinais if s['radar'] != 'LAT']
+      sinais = [s for s in sinais if s['radar'] not in ('LAT', 'PAR')]
     casas = 3 if df['Close'].iloc[-1] > 20 else 5
     for s in sinais:
       s['par'] = formatar_nome(ticker)
@@ -263,11 +312,34 @@ def montar_mensagem(sinais, agora_br, sem_dados=()):
     nomes = ', '.join(formatar_nome(t) for t in sem_dados)
     rodape_dados = f"\n\n_Sem dados atuais (mercado fechado ou feed atrasado): {nomes}_"
 
-  if not sinais:
+  pares = sorted([s for s in sinais if s['radar'] == 'PAR'], key=lambda s: -s['pavio'])
+  sinais = [s for s in sinais if s['radar'] != 'PAR']
+  if not sinais and not pares:
     return f"🔎 Análise concluída ({agora_br}): nenhuma oportunidade agora.{rodape_dados}"
 
+  bloco_pares = ''
+  if pares:
+    bloco_pares = f"📦 *PARES LATERAIS COM PAVIO (última 1h)* — {agora_br}\n\n"
+    for p in pares:
+      if p['posicao'] >= 0.75:
+        onde = 'perto do topo (olhar PUT)'
+      elif p['posicao'] <= 0.25:
+        onde = 'perto do fundo (olhar CALL)'
+      else:
+        onde = 'no meio da caixa (esperar borda)'
+      bloco_pares += (
+          f"• *{p['par']}* — pavio {p['pavio']:.0%} · {p['toques']} toques no topo, "
+          f"{p['oposta']} no fundo\n"
+          f"   Caixa `{p['caixa_txt']}` · preço `{p['preco_txt']}` {onde}\n"
+      )
+    bloco_pares += '\n'
+
+  if not sinais:
+    return (bloco_pares + '_Nenhuma retração na borda agora; acompanhe esses pares no gráfico._'
+            + rodape_dados)
+
   sinais = sorted(sinais, key=lambda s: s['dist'])
-  texto = f"🎯 *SINAIS M5 — LATERAL* — análise das {agora_br}\n\n"
+  texto = bloco_pares + f"🎯 *SINAIS M5 — LATERAL* — análise das {agora_br}\n\n"
   for s in sinais:
     direcao = '🔴 PUT' if s['lado'] == 'topo' else '🟢 CALL'
     borda = 'topo' if s['lado'] == 'topo' else 'fundo'

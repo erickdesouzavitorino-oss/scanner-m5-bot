@@ -25,15 +25,24 @@ def velas(n=200, ultima_hora=None):
 
 
 def lateral_com_pavios(desloc=0.0):
-  """12 velas com corpo pequeno, pavios até 1.1010 e 1.1000, alternando as bordas."""
+  """12 velas lado a lado: corpo pequeno no meio e pavios longos até 1.1010 e 1.1000."""
   vs = []
   for k in range(12):
     meio = 1.1005 + desloc * k / 11
-    o, c = meio - 0.00005, meio + 0.00005
-    if k % 2:
-      vs.append((o, 1.1010 + desloc * k / 11, meio - 0.0002, c))
-    else:
-      vs.append((o, meio + 0.0002, 1.1000 + desloc * k / 11, c))
+    o, c = (meio - 0.00005, meio + 0.00005) if k % 2 else (meio + 0.00005, meio - 0.00005)
+    topo = 1.1010 + desloc * k / 11 - (0.00015 if k % 3 == 1 else 0)
+    fundo = 1.1000 + desloc * k / 11 + (0.00015 if k % 3 == 2 else 0)
+    vs.append((o, topo, fundo, c))
+  return vs
+
+
+def escada_subindo():
+  """Velas em escada (como o AUD/NZD de 22/12): cada vela um pouco acima da anterior."""
+  vs = []
+  for k in range(12):
+    meio = 1.1000 + 0.00009 * k
+    o, c = meio - 0.00002, meio + 0.00002
+    vs.append((o, meio + 0.0003, meio - 0.0003, c))
   return vs
 
 
@@ -66,3 +75,25 @@ def test_mensagem_lista_pares_sem_sinal_de_entrada():
   texto = sc.montar_mensagem([p], '09:00')
   assert 'PARES LATERAIS COM PAVIO' in texto and 'AUD/CAD' in texto
   assert 'Nenhuma retração na borda agora' in texto
+
+
+def test_escada_subindo_nao_entra():
+  """Pavio grande, mas as velas sobem em escada: não é lateral."""
+  assert sc.analisar_par_lateral(velas(ultima_hora=escada_subindo())) == []
+
+
+def test_corpos_espalhados_pela_caixa_nao_entram():
+  vs = lateral_com_pavios()
+  for k in range(0, 12, 2):
+    o, hh, ll, c = vs[k]
+    vs[k] = (1.1001, hh, ll, 1.1009) if k % 4 == 0 else (1.1009, hh, ll, 1.1001)
+  assert sc.analisar_par_lateral(velas(ultima_hora=vs)) == []
+
+
+def test_mais_lateral_vem_primeiro():
+  p = sc.analisar_par_lateral(velas(ultima_hora=lateral_com_pavios()))[0]
+  a = dict(p, par='AUD/CAD', caixa_txt='x', preco_txt='y', nota=90)
+  b = dict(p, par='GBP/CHF', caixa_txt='x', preco_txt='y', nota=60)
+  texto = sc.montar_mensagem([b, a], '09:00')
+  assert texto.index('AUD/CAD') < texto.index('GBP/CHF')
+  assert 'lateralidade 90/100' in texto

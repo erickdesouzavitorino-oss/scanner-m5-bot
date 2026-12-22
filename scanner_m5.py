@@ -52,19 +52,24 @@ TOL_CONFLUENCIA = 0.30   # em velas médias: linhas HH/LL que coincidem com a bo
 MIN_VELAS = 60
 
 # ==========================================
-# PARES LATERAIS COM PAVIO (última 1h) — lista os pares que estão "andando de lado" agora,
-# como nas imagens da DayProfit: caixa estreita, preço batendo nas duas bordas e velas com
-# muito pavio. Não é sinal de entrada: mostra onde vale a pena olhar o gráfico.
-# Backtest 60 dias (Yahoo M5, 24 ativos, 07h–12h dias úteis): ~2 pares por análise; nesses
-# momentos a retração na borda deu certo em ~84% dos toques, contra ~71% sem o filtro.
+# PARES LATERAIS COM PAVIO (última 1h) — lista os pares que estão "andando de lado" agora:
+# velas lado a lado (uma em cima da outra), corpos pequenos concentrados no meio da caixa,
+# muito pavio e nenhuma inclinação (referência: AUD/CAD de 22/12 às 08h; AUD/NZD em escada
+# subindo no mesmo horário NÃO deve entrar). Não é sinal de entrada: mostra onde olhar.
+# Backtest 60 dias (Yahoo M5, 24 ativos, 07h–12h dias úteis): a retração na borda deu certo
+# em ~86% dos toques (contra ~83% do filtro anterior e ~71% sem filtro), com menos pares.
 # ==========================================
 PAR_VELAS = 12            # última 1h (12 velas M5)
-PAR_PAVIO_MIN = 0.70      # pavio médio das 12 velas (70% da vela é pavio)
+PAR_PAVIO_MIN = 0.75      # pavio médio das 12 velas (75% da vela é pavio)
 PAR_TOQUES_MIN = 4        # mínimo de velas tocando cada borda (topo e fundo)
 PAR_FAIXA_BORDA = 0.20    # "toque" = pavio nos 20% de cima/baixo da caixa
-PAR_DESLOC_MAX = 0.40     # quanto o preço andou na 1h, em % da altura da caixa (sem tendência)
+PAR_DESLOC_MAX = 0.40     # quanto o preço andou na 1h, em % da altura da caixa
 PAR_ALTURA_MAX = 3.0      # altura da caixa em velas médias (caixa estreita)
 PAR_ATIVIDADE_MIN = 0.80  # tamanho médio das velas vs. as últimas 200 (descarta mercado parado)
+PAR_INCLINACAO_MAX = 0.15 # linha de tendência do meio das velas anda no máx. 15% da caixa em 1h
+PAR_METADES_MAX = 0.10    # 1ª meia hora e 2ª meia hora no mesmo nível (máx. 10% da caixa)
+PAR_CORPOS_MAX = 0.35     # corpos das velas ocupam no máx. 35% da altura da caixa (no meio)
+PAR_SOBREPOSICAO_MIN = 0.85  # cada vela repete em média 85%+ da faixa da vela anterior
 PAR_MAX_VELAS_PARADAS = 2 # velas sem movimento (feed travado) toleradas na 1h
 
 
@@ -127,6 +132,23 @@ def analisar_niveis(df):
   return sinais
 
 
+def metricas_lateralidade(o, h, l, c):
+  """Medidas de "velas lado a lado", em % da altura da caixa."""
+  topo, fundo = h.max(), l.min()
+  altura = topo - fundo
+  meio = (h + l) / 2
+  x = np.arange(len(meio))
+  inclinacao = np.polyfit(x, meio, 1)[0] * (len(meio) - 1) / altura
+  metade = len(meio) // 2
+  metades = abs(meio[metade:].mean() - meio[:metade].mean()) / altura
+  topo_corpo, base_corpo = np.maximum(o, c), np.minimum(o, c)
+  corpos = (np.percentile(topo_corpo, 90) - np.percentile(base_corpo, 10)) / altura
+  amp = np.where(h - l == 0, 1e-12, h - l)
+  sobre = np.maximum(0, np.minimum(h[1:], h[:-1]) - np.maximum(l[1:], l[:-1])) / amp[1:]
+  return {'inclinacao': float(inclinacao), 'metades': float(metades),
+          'corpos': float(corpos), 'sobreposicao': float(sobre.mean())}
+
+
 def analisar_par_lateral(df):
   """Lateral curta com muitos pavios na última 1h. Retorna [dict] ou []."""
   if len(df) < MIN_VELAS:
@@ -149,14 +171,21 @@ def analisar_par_lateral(df):
   desloc = abs(jc[-1] - jo[0]) / altura
   toques_topo = int((jh >= topo - PAR_FAIXA_BORDA * altura).sum())
   toques_fundo = int((jl <= fundo + PAR_FAIXA_BORDA * altura).sum())
+  med = metricas_lateralidade(jo, jh, jl, jc)
   if (pavio >= PAR_PAVIO_MIN and toques_topo >= PAR_TOQUES_MIN
       and toques_fundo >= PAR_TOQUES_MIN and desloc <= PAR_DESLOC_MAX
-      and altura / mv <= PAR_ALTURA_MAX and mv / base >= PAR_ATIVIDADE_MIN):
+      and altura / mv <= PAR_ALTURA_MAX and mv / base >= PAR_ATIVIDADE_MIN
+      and abs(med['inclinacao']) <= PAR_INCLINACAO_MAX and med['metades'] <= PAR_METADES_MAX
+      and med['corpos'] <= PAR_CORPOS_MAX and med['sobreposicao'] >= PAR_SOBREPOSICAO_MIN):
+    # nota 0–100: quanto mais plana, sobreposta e com pavio, maior
+    nota = 100 * (0.35 * pavio + 0.25 * med['sobreposicao']
+                  + 0.20 * (1 - abs(med['inclinacao']) / PAR_INCLINACAO_MAX)
+                  + 0.20 * (1 - med['corpos'] / PAR_CORPOS_MAX))
     return [{'radar': 'PAR', 'lado': 'caixa', 'nivel': topo, 'ref': None,
              'toques': toques_topo, 'oposta': toques_fundo, 'pavio': float(pavio),
              'desloc': float(desloc), 'posicao': float((c[-1] - fundo) / altura),
              'dist': 1 - float(pavio), 'caixa': (fundo, topo), 'preco': c[-1],
-             'mv': mv, 'conf': []}]
+             'mv': mv, 'conf': [], 'nota': float(nota), **med}]
   return []
 
 
@@ -312,7 +341,7 @@ def montar_mensagem(sinais, agora_br, sem_dados=()):
     nomes = ', '.join(formatar_nome(t) for t in sem_dados)
     rodape_dados = f"\n\n_Sem dados atuais (mercado fechado ou feed atrasado): {nomes}_"
 
-  pares = sorted([s for s in sinais if s['radar'] == 'PAR'], key=lambda s: -s['pavio'])
+  pares = sorted([s for s in sinais if s['radar'] == 'PAR'], key=lambda s: -s.get('nota', 0))
   sinais = [s for s in sinais if s['radar'] != 'PAR']
   if not sinais and not pares:
     return f"🔎 Análise concluída ({agora_br}): nenhuma oportunidade agora.{rodape_dados}"
@@ -328,8 +357,8 @@ def montar_mensagem(sinais, agora_br, sem_dados=()):
       else:
         onde = 'no meio da caixa (esperar borda)'
       bloco_pares += (
-          f"• *{p['par']}* — pavio {p['pavio']:.0%} · {p['toques']} toques no topo, "
-          f"{p['oposta']} no fundo\n"
+          f"• *{p['par']}* — lateralidade {p.get('nota', 0):.0f}/100 · pavio {p['pavio']:.0%} · "
+          f"{p['toques']} toques no topo, {p['oposta']} no fundo\n"
           f"   Caixa `{p['caixa_txt']}` · preço `{p['preco_txt']}` {onde}\n"
       )
     bloco_pares += '\n'

@@ -58,18 +58,20 @@ MIN_VELAS = 60
 # subindo no mesmo horário NÃO deve entrar). Não é sinal de entrada: mostra onde olhar.
 # Backtest 60 dias (Yahoo M5, 24 ativos, 07h–12h dias úteis): a retração na borda deu certo
 # em ~86% dos toques (contra ~83% do filtro anterior e ~71% sem filtro), com menos pares.
+# 22/12: limites de lateralidade afrouxados levemente (inclinação, metades, corpos,
+# sobreposição e deslocamento): ~2x mais pares por análise, acerto ~79% vs ~80% (3 velas).
 # ==========================================
 PAR_VELAS = 12            # última 1h (12 velas M5)
 PAR_PAVIO_MIN = 0.75      # pavio médio das 12 velas (75% da vela é pavio)
 PAR_TOQUES_MIN = 4        # mínimo de velas tocando cada borda (topo e fundo)
 PAR_FAIXA_BORDA = 0.20    # "toque" = pavio nos 20% de cima/baixo da caixa
-PAR_DESLOC_MAX = 0.40     # quanto o preço andou na 1h, em % da altura da caixa
+PAR_DESLOC_MAX = 0.50     # quanto o preço andou na 1h, em % da altura da caixa
 PAR_ALTURA_MAX = 3.0      # altura da caixa em velas médias (caixa estreita)
 PAR_ATIVIDADE_MIN = 0.80  # tamanho médio das velas vs. as últimas 200 (descarta mercado parado)
-PAR_INCLINACAO_MAX = 0.15 # linha de tendência do meio das velas anda no máx. 15% da caixa em 1h
-PAR_METADES_MAX = 0.10    # 1ª meia hora e 2ª meia hora no mesmo nível (máx. 10% da caixa)
-PAR_CORPOS_MAX = 0.35     # corpos das velas ocupam no máx. 35% da altura da caixa (no meio)
-PAR_SOBREPOSICAO_MIN = 0.85  # cada vela repete em média 85%+ da faixa da vela anterior
+PAR_INCLINACAO_MAX = 0.20 # linha de tendência do meio das velas anda no máx. 20% da caixa em 1h
+PAR_METADES_MAX = 0.15    # 1ª meia hora e 2ª meia hora no mesmo nível (máx. 15% da caixa)
+PAR_CORPOS_MAX = 0.40     # corpos das velas ocupam no máx. 40% da altura da caixa (no meio)
+PAR_SOBREPOSICAO_MIN = 0.80  # cada vela repete em média 80%+ da faixa da vela anterior
 PAR_MAX_VELAS_PARADAS = 2 # velas sem movimento (feed travado) toleradas na 1h
 
 

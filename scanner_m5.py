@@ -52,27 +52,13 @@ TOL_CONFLUENCIA = 0.30   # em velas médias: linhas HH/LL que coincidem com a bo
 MIN_VELAS = 60
 
 # ==========================================
-# PARES LATERAIS COM PAVIO (última 1h) — lista os pares que estão "andando de lado" agora:
-# velas lado a lado (uma em cima da outra), corpos pequenos concentrados no meio da caixa,
-# muito pavio e nenhuma inclinação (referência: AUD/CAD de 22/12 às 08h; AUD/NZD em escada
-# subindo no mesmo horário NÃO deve entrar). Não é sinal de entrada: mostra onde olhar.
-# Backtest 60 dias (Yahoo M5, 24 ativos, 07h–12h dias úteis): a retração na borda deu certo
-# em ~86% dos toques (contra ~83% do filtro anterior e ~71% sem filtro), com menos pares.
-# 22/12: limites de lateralidade afrouxados levemente (inclinação, metades, corpos,
-# sobreposição e deslocamento): ~2x mais pares por análise, acerto ~79% vs ~80% (3 velas).
+# PARES LATERAIS COM PAVIO (última 1h) — lista os pares que estão "andando de lado" agora.
+# Desde 24/12 o mercado aberto usa o MESMO filtro do OTC, calibrado na foto do AUD/CAD
+# (22/12 07:05–08:00): ver analisar_lateral_otc(). Não é sinal de entrada: mostra onde olhar.
+# Backtest 60 dias (Yahoo M5, 24 ativos, 07h–12h dias úteis): ~1,0 par por análise
+# (antes ~0,7); retração na borda em ~75% dos toques (antes ~77%).
 # ==========================================
-PAR_VELAS = 12            # última 1h (12 velas M5)
-PAR_PAVIO_MIN = 0.75      # pavio médio das 12 velas (75% da vela é pavio)
-PAR_TOQUES_MIN = 4        # mínimo de velas tocando cada borda (topo e fundo)
 PAR_FAIXA_BORDA = 0.20    # "toque" = pavio nos 20% de cima/baixo da caixa
-PAR_DESLOC_MAX = 0.50     # quanto o preço andou na 1h, em % da altura da caixa
-PAR_ALTURA_MAX = 3.0      # altura da caixa em velas médias (caixa estreita)
-PAR_ATIVIDADE_MIN = 0.80  # tamanho médio das velas vs. as últimas 200 (descarta mercado parado)
-PAR_INCLINACAO_MAX = 0.20 # linha de tendência do meio das velas anda no máx. 20% da caixa em 1h
-PAR_METADES_MAX = 0.15    # 1ª meia hora e 2ª meia hora no mesmo nível (máx. 15% da caixa)
-PAR_CORPOS_MAX = 0.40     # corpos das velas ocupam no máx. 40% da altura da caixa (no meio)
-PAR_SOBREPOSICAO_MIN = 0.80  # cada vela repete em média 80%+ da faixa da vela anterior
-PAR_MAX_VELAS_PARADAS = 2 # velas sem movimento (feed travado) toleradas na 1h
 
 
 def confluencia(df, nivel, mv):
@@ -151,47 +137,8 @@ def metricas_lateralidade(o, h, l, c):
           'corpos': float(corpos), 'sobreposicao': float(sobre.mean())}
 
 
-def analisar_par_lateral(df):
-  """Lateral curta com muitos pavios na última 1h. Retorna [dict] ou []."""
-  if len(df) < MIN_VELAS:
-    return []
-  h, l = df['High'].values, df['Low'].values
-  o, c = df['Open'].values, df['Close'].values
-  amp = h - l
-  n = PAR_VELAS
-  ja, jh, jl, jo, jc = amp[-n:], h[-n:], l[-n:], o[-n:], c[-n:]
-  if (ja == 0).sum() > PAR_MAX_VELAS_PARADAS:
-    return []
-  topo, fundo = jh.max(), jl.min()
-  altura = topo - fundo
-  mv = ja.mean()
-  base = amp[-200:].mean()
-  if altura <= 0 or mv <= 0 or base <= 0:
-    return []
-  corpo = np.abs(jo - jc)
-  pavio = ((ja - corpo) / np.where(ja == 0, 1, ja)).mean()
-  desloc = abs(jc[-1] - jo[0]) / altura
-  toques_topo = int((jh >= topo - PAR_FAIXA_BORDA * altura).sum())
-  toques_fundo = int((jl <= fundo + PAR_FAIXA_BORDA * altura).sum())
-  med = metricas_lateralidade(jo, jh, jl, jc)
-  if (pavio >= PAR_PAVIO_MIN and toques_topo >= PAR_TOQUES_MIN
-      and toques_fundo >= PAR_TOQUES_MIN and desloc <= PAR_DESLOC_MAX
-      and altura / mv <= PAR_ALTURA_MAX and mv / base >= PAR_ATIVIDADE_MIN
-      and abs(med['inclinacao']) <= PAR_INCLINACAO_MAX and med['metades'] <= PAR_METADES_MAX
-      and med['corpos'] <= PAR_CORPOS_MAX and med['sobreposicao'] >= PAR_SOBREPOSICAO_MIN):
-    # nota 0–100: quanto mais plana, sobreposta e com pavio, maior
-    nota = 100 * (0.35 * pavio + 0.25 * med['sobreposicao']
-                  + 0.20 * (1 - abs(med['inclinacao']) / PAR_INCLINACAO_MAX)
-                  + 0.20 * (1 - med['corpos'] / PAR_CORPOS_MAX))
-    return [{'radar': 'PAR', 'lado': 'caixa', 'nivel': topo, 'ref': None,
-             'toques': toques_topo, 'oposta': toques_fundo, 'pavio': float(pavio),
-             'desloc': float(desloc), 'posicao': float((c[-1] - fundo) / altura),
-             'dist': 1 - float(pavio), 'caixa': (fundo, topo), 'preco': c[-1],
-             'mv': mv, 'conf': [], 'nota': float(nota), **med}]
-  return []
-
-
-# ---- Lateral OTC (Safirion): medidas tiradas do AUD/CAD de 22/12 07:05–08:00 (foto de referência) ----
+# ---- Lateral da foto: medidas tiradas do AUD/CAD de 22/12 07:05–08:00 (foto de referência) ----
+# Usada nos dois comandos: "Rodar análises" (mercado aberto) e "Rodar análises OTC" (Safirion).
 OTC_VELAS = 12              # última 1h
 OTC_INCLINACAO_MAX = 0.15   # referência 0.05: meio das velas quase reto
 OTC_METADES_MAX = 0.12      # referência 0.05: 1ª e 2ª meia hora no mesmo nível
@@ -385,7 +332,7 @@ def sinais_do_grafico(df, nome, chave_base, agora_utc, atrasados=None, desligar_
       atrasados.append(nome)
     return []
 
-  analise_caixa = analise_caixa or analisar_par_lateral
+  analise_caixa = analise_caixa or analisar_lateral_otc  # mesmo filtro da foto no aberto e no OTC
   sinais = analisar_niveis(df.tail(250)) + analise_caixa(df.tail(250))
   if desligar_lateral:
     sinais = [s for s in sinais if s['radar'] not in ('LAT', 'PAR')]

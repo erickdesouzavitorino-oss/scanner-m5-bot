@@ -66,6 +66,27 @@ def test_otc_usa_analise_da_foto(monkeypatch):
   assert vistos == [sc.analisar_lateral_otc]
 
 
-def test_mercado_aberto_continua_com_filtro_antigo():
-  import inspect
-  assert 'analise_caixa or analisar_par_lateral' in inspect.getsource(sc.sinais_do_grafico)
+def test_mercado_aberto_usa_analise_da_foto(monkeypatch):
+  """O "Rodar análises" do mercado aberto usa o mesmo filtro calibrado na foto que o OTC."""
+  vistos = []
+  monkeypatch.setattr(sc, 'analisar_lateral_otc', lambda df: vistos.append(len(df)) or [])
+  monkeypatch.setattr(sc, 'analisar_niveis', lambda df: [])
+  monkeypatch.setattr(sc, 'baixar_velas', lambda t: foto())
+  agora = foto().index[-1] + pd.Timedelta(minutes=5)
+  sc.analisar_par('AUDCAD=X', agora)
+  assert vistos, 'mercado aberto não chamou a análise da foto'
+  assert not hasattr(sc, 'analisar_par_lateral')
+
+
+def test_foto_aprovada_no_mercado_aberto(monkeypatch):
+  monkeypatch.setattr(sc, 'analisar_niveis', lambda df: [])
+  monkeypatch.setattr(sc, 'baixar_velas', lambda t: foto())
+  agora = foto().index[-1] + pd.Timedelta(minutes=5)
+  r = sc.analisar_par('AUDCAD=X', agora)
+  assert [s['radar'] for s in r] == ['PAR'] and r[0]['nota'] >= 80
+
+
+def test_limites_otc_mantidos():
+  assert (sc.OTC_INCLINACAO_MAX, sc.OTC_METADES_MAX, sc.OTC_DESLOC_MAX, sc.OTC_TOQUES_MIN,
+          sc.OTC_PAVIO_MIN, sc.OTC_CORPO_MAX, sc.OTC_FECHAMENTOS_MAX, sc.OTC_ATIVIDADE_MIN) == (
+          0.15, 0.12, 0.30, 3, 0.65, 0.20, 0.45, 0.80)

@@ -36,7 +36,7 @@ def sinais_falsos(df):
 def scanner_simulado(monkeypatch):
   monkeypatch.setattr(sc, 'baixar_velas', lambda ticker: velas_frescas())
   monkeypatch.setattr(sc, 'analisar_niveis', sinais_falsos)
-  monkeypatch.setattr(sc, 'analisar_par_lateral', pares_falsos)
+  monkeypatch.setattr(sc, 'analisar_lateral_otc', pares_falsos)
 
 
 def pares_falsos(df):

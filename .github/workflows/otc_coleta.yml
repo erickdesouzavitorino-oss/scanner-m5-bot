@@ -1,0 +1,24 @@
+name: Coleta histórico OTC (calibração)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  coleta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -u ferramentas/coletar_otc.py
+        env:
+          SAFIRION_EMAIL: ${{ secrets.SAFIRION_EMAIL }}
+          SAFIRION_SENHA: ${{ secrets.SAFIRION_SENHA }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: otc_hist
+          path: otc_hist.json.gz
+          retention-days: 3

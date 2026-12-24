@@ -13,6 +13,26 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
+      - name: Velas recebidas
+        env:
+          SAFIRION_EMAIL: ${{ secrets.SAFIRION_EMAIL }}
+          SAFIRION_SENHA: ${{ secrets.SAFIRION_SENHA }}
+        run: |
+          python -u - <<'PY'
+          import time, pandas as pd, safirion_otc as o, scanner_m5 as sc
+          con = o.Conexao(o.login())
+          at = o.ativos_otc(con.pedir('get-initialization-data', {}, '3.0'))
+          agora = pd.Timestamp.now(tz='UTC')
+          for aid, nome in sorted(at.items(), key=lambda x: x[1])[:12]:
+            m = con.pedir('get-candles', {'active_id': aid, 'size': 300, 'to': int(time.time()), 'count': 250}, '2.0')
+            df = o.velas_df((m or {}).get('candles', []))
+            fech = sc.somente_velas_fechadas(df, agora) if len(df) else df
+            print(nome, 'velas', len(df), 'fechadas', len(fech), 'ultima', df.index[-1] if len(df) else '-', 'close', df['Close'].iloc[-1] if len(df) else '-')
+            if len(df) and nome.startswith('AUDCAD'):
+              print(df.tail(5).to_string())
+              print('sinais', sc.analisar_niveis(fech.tail(250)), sc.analisar_par_lateral(fech.tail(250)))
+          con.fechar()
+          PY
       - run: python -u safirion_otc.py
         env:
           SAFIRION_EMAIL: ${{ secrets.SAFIRION_EMAIL }}

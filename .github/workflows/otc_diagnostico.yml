@@ -1,0 +1,19 @@
+name: Diagnóstico OTC Safirion
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  otc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -u safirion_otc.py
+        env:
+          SAFIRION_EMAIL: ${{ secrets.SAFIRION_EMAIL }}
+          SAFIRION_SENHA: ${{ secrets.SAFIRION_SENHA }}

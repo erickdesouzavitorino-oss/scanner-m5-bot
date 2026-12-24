@@ -69,7 +69,7 @@ def test_otc_usa_analise_da_foto(monkeypatch):
 def test_mercado_aberto_usa_analise_da_foto(monkeypatch):
   """O "Rodar análises" do mercado aberto usa o mesmo filtro calibrado na foto que o OTC."""
   vistos = []
-  monkeypatch.setattr(sc, 'analisar_lateral_otc', lambda df: vistos.append(len(df)) or [])
+  monkeypatch.setattr(sc, 'analisar_lateral_aberto', lambda df: vistos.append(len(df)) or [])
   monkeypatch.setattr(sc, 'analisar_niveis', lambda df: [])
   monkeypatch.setattr(sc, 'baixar_velas', lambda t: foto())
   agora = foto().index[-1] + pd.Timedelta(minutes=5)
@@ -86,7 +86,31 @@ def test_foto_aprovada_no_mercado_aberto(monkeypatch):
   assert [s['radar'] for s in r] == ['PAR'] and r[0]['nota'] >= 80
 
 
-def test_limites_otc_mantidos():
-  assert (sc.OTC_INCLINACAO_MAX, sc.OTC_METADES_MAX, sc.OTC_DESLOC_MAX, sc.OTC_TOQUES_MIN,
-          sc.OTC_PAVIO_MIN, sc.OTC_CORPO_MAX, sc.OTC_FECHAMENTOS_MAX, sc.OTC_ATIVIDADE_MIN) == (
-          0.15, 0.12, 0.30, 3, 0.65, 0.20, 0.45, 0.80)
+def eth_otc():
+  return pd.read_csv(os.path.join(AQUI, 'dados_eth_otc.csv'), index_col=0, parse_dates=True)
+
+
+def test_limites_do_aberto_mantidos():
+  assert sc.LIMITES_ABERTO == {'inclinacao': 0.15, 'metades': 0.12, 'desloc': 0.30, 'toques': 3,
+                               'pavio': 0.65, 'corpo': 0.20, 'fechamentos': 0.45, 'atividade': 0.80}
+
+
+def test_limites_otc_afrouxados_so_nos_quatro():
+  diferentes = {k for k in sc.LIMITES_OTC if sc.LIMITES_OTC[k] != sc.LIMITES_ABERTO[k]}
+  assert diferentes == {'pavio', 'corpo', 'fechamentos', 'desloc'}
+  assert (sc.LIMITES_OTC['pavio'], sc.LIMITES_OTC['corpo'], sc.LIMITES_OTC['fechamentos'],
+          sc.LIMITES_OTC['desloc']) == (0.60, 0.25, 0.50, 0.35)
+
+
+def test_eth_otc_de_24_12_passa_no_otc():
+  """ETH/USD OTC 24/12 18h15–19h10 (print do usuário): tem que aparecer no OTC."""
+  r = sc.analisar_lateral_otc(eth_otc())
+  assert len(r) == 1 and r[0]['radar'] == 'PAR'
+
+
+def test_eth_otc_nao_passa_no_aberto():
+  assert sc.analisar_lateral_aberto(eth_otc()) == []
+
+
+def test_foto_passa_nos_dois():
+  assert sc.analisar_lateral_otc(foto()) and sc.analisar_lateral_aberto(foto())

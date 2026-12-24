@@ -55,6 +55,7 @@ MIN_VELAS = 60
 # PARES LATERAIS COM PAVIO (última 1h) — lista os pares que estão "andando de lado" agora.
 # Desde 24/12 o mercado aberto usa o MESMO filtro do OTC, calibrado na foto do AUD/CAD
 # (22/12 07:05–08:00): ver analisar_lateral_otc(). Não é sinal de entrada: mostra onde olhar.
+# 24/12: o OTC usa LIMITES_OTC (4 limites um pouco mais largos); o aberto segue LIMITES_ABERTO.
 # Backtest 60 dias (Yahoo M5, 24 ativos, 07h–12h dias úteis): ~1,0 par por análise
 # (antes ~0,7); retração na borda em ~75% dos toques (antes ~77%).
 # ==========================================
@@ -140,14 +141,28 @@ def metricas_lateralidade(o, h, l, c):
 # ---- Lateral da foto: medidas tiradas do AUD/CAD de 22/12 07:05–08:00 (foto de referência) ----
 # Usada nos dois comandos: "Rodar análises" (mercado aberto) e "Rodar análises OTC" (Safirion).
 OTC_VELAS = 12              # última 1h
-OTC_INCLINACAO_MAX = 0.15   # referência 0.05: meio das velas quase reto
-OTC_METADES_MAX = 0.12      # referência 0.05: 1ª e 2ª meia hora no mesmo nível
-OTC_DESLOC_MAX = 0.30       # referência 0.08: preço termina onde começou
-OTC_TOQUES_MIN = 3          # referência 3 no topo e 7 no fundo (pavios nos 20% de cada borda)
-OTC_PAVIO_MIN = 0.65        # referência 0.74 (só ~5% dos gráficos OTC têm isso)
-OTC_CORPO_MAX = 0.20        # corpo médio em % da caixa (referência 0.12): velas pequenas lado a lado
-OTC_FECHAMENTOS_MAX = 0.45  # fechamentos concentrados no meio da caixa (referência 0.29)
-OTC_ATIVIDADE_MIN = 0.80    # descarta mercado parado
+# Limites do mercado aberto ("Rodar análises"): os calibrados na foto, sem afrouxar.
+LIMITES_ABERTO = {
+    'inclinacao': 0.15,   # referência 0.05: meio das velas quase reto
+    'metades': 0.12,      # referência 0.05: 1ª e 2ª meia hora no mesmo nível
+    'desloc': 0.30,       # referência 0.08: preço termina onde começou
+    'toques': 3,          # referência 3 no topo e 7 no fundo (pavios nos 20% de cada borda)
+    'pavio': 0.65,        # referência 0.74
+    'corpo': 0.20,        # corpo médio em % da caixa (referência 0.12)
+    'fechamentos': 0.45,  # fechamentos concentrados no meio da caixa (referência 0.29)
+    'atividade': 0.80,    # descarta mercado parado
+}
+# Limites do OTC ("Rodar análises OTC"), afrouxados em 24/12 para pegar gráficos como o
+# ETH/USD OTC de 24/12 18h10–19h20 (pavio 61–63%, corpo 22–23%, fechamentos 40–47%).
+LIMITES_OTC = dict(LIMITES_ABERTO, pavio=0.60, corpo=0.25, fechamentos=0.50, desloc=0.35)
+OTC_INCLINACAO_MAX = LIMITES_OTC['inclinacao']
+OTC_METADES_MAX = LIMITES_OTC['metades']
+OTC_DESLOC_MAX = LIMITES_OTC['desloc']
+OTC_TOQUES_MIN = LIMITES_OTC['toques']
+OTC_PAVIO_MIN = LIMITES_OTC['pavio']
+OTC_CORPO_MAX = LIMITES_OTC['corpo']
+OTC_FECHAMENTOS_MAX = LIMITES_OTC['fechamentos']
+OTC_ATIVIDADE_MIN = LIMITES_OTC['atividade']
 OTC_MAX_VELAS_PARADAS = 1
 
 
@@ -171,8 +186,10 @@ def medidas_otc(o, h, l, c):
   return m
 
 
-def analisar_lateral_otc(df):
-  """Gráfico OTC parecido com a foto: caixa reta, velas pequenas lado a lado e muito pavio."""
+def analisar_lateral_otc(df, lim=None):
+  """Gráfico parecido com a foto: caixa reta, velas pequenas lado a lado e muito pavio.
+  Sem `lim`, usa os limites do OTC; o mercado aberto passa LIMITES_ABERTO."""
+  lim = lim or LIMITES_OTC
   if len(df) < MIN_VELAS:
     return []
   h, l = df['High'].values, df['Low'].values
@@ -187,23 +204,28 @@ def analisar_lateral_otc(df):
   if altura <= 0 or mv <= 0 or base <= 0:
     return []
   m = medidas_otc(jo, jh, jl, jc)
-  if not (abs(m['inclinacao']) <= OTC_INCLINACAO_MAX and m['metades'] <= OTC_METADES_MAX
-          and m['desloc'] <= OTC_DESLOC_MAX and m['toques_topo'] >= OTC_TOQUES_MIN
-          and m['toques_fundo'] >= OTC_TOQUES_MIN and m['pavio'] >= OTC_PAVIO_MIN
-          and m['corpo_rel'] <= OTC_CORPO_MAX and m['fechamentos'] <= OTC_FECHAMENTOS_MAX
-          and mv / base >= OTC_ATIVIDADE_MIN):
+  if not (abs(m['inclinacao']) <= lim['inclinacao'] and m['metades'] <= lim['metades']
+          and m['desloc'] <= lim['desloc'] and m['toques_topo'] >= lim['toques']
+          and m['toques_fundo'] >= lim['toques'] and m['pavio'] >= lim['pavio']
+          and m['corpo_rel'] <= lim['corpo'] and m['fechamentos'] <= lim['fechamentos']
+          and mv / base >= lim['atividade']):
     return []
   # nota 0–100: semelhança com a foto (quanto mais pavio, reto e com velas no meio, maior)
   nota = 100 * (0.30 * min(1, m['pavio'] / 0.74)
-                + 0.20 * (1 - abs(m['inclinacao']) / OTC_INCLINACAO_MAX)
-                + 0.15 * (1 - m['metades'] / OTC_METADES_MAX)
-                + 0.20 * min(1, (OTC_FECHAMENTOS_MAX - m['fechamentos']) / (OTC_FECHAMENTOS_MAX - 0.29))
-                + 0.15 * min(1, (OTC_CORPO_MAX - m['corpo_rel']) / (OTC_CORPO_MAX - 0.115)))
+                + 0.20 * (1 - abs(m['inclinacao']) / lim['inclinacao'])
+                + 0.15 * (1 - m['metades'] / lim['metades'])
+                + 0.20 * min(1, (lim['fechamentos'] - m['fechamentos']) / (lim['fechamentos'] - 0.29))
+                + 0.15 * min(1, (lim['corpo'] - m['corpo_rel']) / (lim['corpo'] - 0.115)))
   return [{'radar': 'PAR', 'lado': 'caixa', 'nivel': topo, 'ref': None,
            'toques': m['toques_topo'], 'oposta': m['toques_fundo'], 'pavio': m['pavio'],
            'desloc': m['desloc'], 'posicao': float((c[-1] - fundo) / altura),
            'dist': 1 - m['pavio'], 'caixa': (fundo, topo), 'preco': c[-1],
            'mv': mv, 'conf': [], 'nota': float(max(0, nota)), **m}]
+
+
+def analisar_lateral_aberto(df):
+  """Mercado aberto: mesma análise da foto, com os limites originais (sem afrouxar)."""
+  return analisar_lateral_otc(df, LIMITES_ABERTO)
 
 
 FUSO_BR = timezone(timedelta(hours=-3))
@@ -332,7 +354,7 @@ def sinais_do_grafico(df, nome, chave_base, agora_utc, atrasados=None, desligar_
       atrasados.append(nome)
     return []
 
-  analise_caixa = analise_caixa or analisar_lateral_otc  # mesmo filtro da foto no aberto e no OTC
+  analise_caixa = analise_caixa or analisar_lateral_aberto  # filtro da foto, limites do aberto
   sinais = analisar_niveis(df.tail(250)) + analise_caixa(df.tail(250))
   if desligar_lateral:
     sinais = [s for s in sinais if s['radar'] not in ('LAT', 'PAR')]

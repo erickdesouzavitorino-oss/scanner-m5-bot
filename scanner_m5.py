@@ -191,6 +191,74 @@ def analisar_par_lateral(df):
   return []
 
 
+# ---- Lateral OTC (Safirion): medidas tiradas do AUD/CAD de 22/12 07:05–08:00 (foto de referência) ----
+OTC_VELAS = 12              # última 1h
+OTC_INCLINACAO_MAX = 0.15   # referência 0.05: meio das velas quase reto
+OTC_METADES_MAX = 0.12      # referência 0.05: 1ª e 2ª meia hora no mesmo nível
+OTC_DESLOC_MAX = 0.30       # referência 0.08: preço termina onde começou
+OTC_TOQUES_MIN = 3          # referência 3 no topo e 7 no fundo (pavios nos 20% de cada borda)
+OTC_PAVIO_MIN = 0.65        # referência 0.74 (só ~5% dos gráficos OTC têm isso)
+OTC_CORPO_MAX = 0.20        # corpo médio em % da caixa (referência 0.12): velas pequenas lado a lado
+OTC_FECHAMENTOS_MAX = 0.45  # fechamentos concentrados no meio da caixa (referência 0.29)
+OTC_ATIVIDADE_MIN = 0.80    # descarta mercado parado
+OTC_MAX_VELAS_PARADAS = 1
+
+
+def medidas_otc(o, h, l, c):
+  amp = h - l
+  topo, fundo = h.max(), l.min()
+  altura = topo - fundo
+  corpo = np.abs(o - c)
+  ampz = np.where(amp == 0, 1, amp)
+  m = metricas_lateralidade(o, h, l, c)
+  m.update({
+      'pavio': float(((amp - corpo) / ampz).mean()),
+      'corpo_rel': float((corpo / altura).mean()),
+      'fechamentos': float((np.percentile(c, 90) - np.percentile(c, 10)) / altura),
+      'desloc': float(abs(c[-1] - o[0]) / altura),
+      'toques_topo': int((h >= topo - PAR_FAIXA_BORDA * altura).sum()),
+      'toques_fundo': int((l <= fundo + PAR_FAIXA_BORDA * altura).sum()),
+      'pavio_cima': float(((h - np.maximum(o, c)) > 0.25 * amp).mean()),
+      'pavio_baixo': float(((np.minimum(o, c) - l) > 0.25 * amp).mean()),
+  })
+  return m
+
+
+def analisar_lateral_otc(df):
+  """Gráfico OTC parecido com a foto: caixa reta, velas pequenas lado a lado e muito pavio."""
+  if len(df) < MIN_VELAS:
+    return []
+  h, l = df['High'].values, df['Low'].values
+  o, c = df['Open'].values, df['Close'].values
+  amp = h - l
+  n = OTC_VELAS
+  jo, jh, jl, jc, ja = o[-n:], h[-n:], l[-n:], c[-n:], amp[-n:]
+  if (ja == 0).sum() > OTC_MAX_VELAS_PARADAS:
+    return []
+  topo, fundo = jh.max(), jl.min()
+  altura, mv, base = topo - fundo, ja.mean(), amp[-200:].mean()
+  if altura <= 0 or mv <= 0 or base <= 0:
+    return []
+  m = medidas_otc(jo, jh, jl, jc)
+  if not (abs(m['inclinacao']) <= OTC_INCLINACAO_MAX and m['metades'] <= OTC_METADES_MAX
+          and m['desloc'] <= OTC_DESLOC_MAX and m['toques_topo'] >= OTC_TOQUES_MIN
+          and m['toques_fundo'] >= OTC_TOQUES_MIN and m['pavio'] >= OTC_PAVIO_MIN
+          and m['corpo_rel'] <= OTC_CORPO_MAX and m['fechamentos'] <= OTC_FECHAMENTOS_MAX
+          and mv / base >= OTC_ATIVIDADE_MIN):
+    return []
+  # nota 0–100: semelhança com a foto (quanto mais pavio, reto e com velas no meio, maior)
+  nota = 100 * (0.30 * min(1, m['pavio'] / 0.74)
+                + 0.20 * (1 - abs(m['inclinacao']) / OTC_INCLINACAO_MAX)
+                + 0.15 * (1 - m['metades'] / OTC_METADES_MAX)
+                + 0.20 * min(1, (OTC_FECHAMENTOS_MAX - m['fechamentos']) / (OTC_FECHAMENTOS_MAX - 0.29))
+                + 0.15 * min(1, (OTC_CORPO_MAX - m['corpo_rel']) / (OTC_CORPO_MAX - 0.115)))
+  return [{'radar': 'PAR', 'lado': 'caixa', 'nivel': topo, 'ref': None,
+           'toques': m['toques_topo'], 'oposta': m['toques_fundo'], 'pavio': m['pavio'],
+           'desloc': m['desloc'], 'posicao': float((c[-1] - fundo) / altura),
+           'dist': 1 - m['pavio'], 'caixa': (fundo, topo), 'preco': c[-1],
+           'mv': mv, 'conf': [], 'nota': float(max(0, nota)), **m}]
+
+
 FUSO_BR = timezone(timedelta(hours=-3))
 
 
@@ -297,7 +365,8 @@ def hora_br(ts):
   return pd.Timestamp(ts).tz_convert(FUSO_BR).strftime('%H:%M')
 
 
-def sinais_do_grafico(df, nome, chave_base, agora_utc, atrasados=None, desligar_lateral=False):
+def sinais_do_grafico(df, nome, chave_base, agora_utc, atrasados=None, desligar_lateral=False,
+                      analise_caixa=None):
   """Roda a análise lateral num gráfico M5 (Yahoo ou OTC da Safirion) e formata os sinais."""
   if df is None or df.empty:
     if atrasados is not None:
@@ -316,7 +385,8 @@ def sinais_do_grafico(df, nome, chave_base, agora_utc, atrasados=None, desligar_
       atrasados.append(nome)
     return []
 
-  sinais = analisar_niveis(df.tail(250)) + analisar_par_lateral(df.tail(250))
+  analise_caixa = analise_caixa or analisar_par_lateral
+  sinais = analisar_niveis(df.tail(250)) + analise_caixa(df.tail(250))
   if desligar_lateral:
     sinais = [s for s in sinais if s['radar'] not in ('LAT', 'PAR')]
   casas = 3 if df['Close'].iloc[-1] > 20 else 5

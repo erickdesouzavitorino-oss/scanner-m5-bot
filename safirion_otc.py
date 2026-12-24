@@ -141,7 +141,8 @@ def rodar_analises_otc():
                                         'to': int(time.time()), 'count': VELAS_POR_ATIVO}, '2.0')
         df = velas_df((msg or {}).get('candles', []))
         sinais.extend(sc.sinais_do_grafico(df, formatar_otc(nome), f'OTC|{aid}', agora_utc,
-                                           sem_dados))
+                                           sem_dados,
+                                           analise_caixa=sc.analisar_lateral_otc))
       except Exception as e:
         print(f'{nome}: erro {e}')
         sem_dados.append(formatar_otc(nome))

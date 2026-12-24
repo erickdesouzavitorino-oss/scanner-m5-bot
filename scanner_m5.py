@@ -297,60 +297,71 @@ def hora_br(ts):
   return pd.Timestamp(ts).tz_convert(FUSO_BR).strftime('%H:%M')
 
 
+def sinais_do_grafico(df, nome, chave_base, agora_utc, atrasados=None, desligar_lateral=False):
+  """Roda a análise lateral num gráfico M5 (Yahoo ou OTC da Safirion) e formata os sinais."""
+  if df is None or df.empty:
+    if atrasados is not None:
+      atrasados.append(nome)
+    return []
+  df = df.dropna(subset=['Open', 'High', 'Low', 'Close'])
+  df = somente_velas_fechadas(df, agora_utc)
+  if len(df) < MIN_VELAS:
+    return []
+
+  hora_vela = df.index[-1]
+  fechamento_ultima = hora_vela + pd.Timedelta(minutes=TIMEFRAME_MIN)
+  if agora_utc - fechamento_ultima > pd.Timedelta(minutes=VELA_MAX_ATRASO_MIN):
+    print(f'{nome}: última vela fechada às {fechamento_ultima} (atrasada), ignorando.')
+    if atrasados is not None:
+      atrasados.append(nome)
+    return []
+
+  sinais = analisar_niveis(df.tail(250)) + analisar_par_lateral(df.tail(250))
+  if desligar_lateral:
+    sinais = [s for s in sinais if s['radar'] not in ('LAT', 'PAR')]
+  casas = 3 if df['Close'].iloc[-1] > 20 else 5
+  for s in sinais:
+    s['par'] = nome
+    s['entrada'] = hora_br(fechamento_ultima)
+    s['chave'] = f"{s['radar']}|{chave_base}|{s['lado']}|{round(s['nivel'], casas)}"
+    s['nivel_txt'] = f"{s['nivel']:.{casas}f}"
+    s['preco_txt'] = f"{s['preco']:.{casas}f}"
+    s['caixa_txt'] = f"{s['caixa'][0]:.{casas}f} – {s['caixa'][1]:.{casas}f}"
+  return sinais
+
+
 def analisar_par(ticker, agora_utc, atrasados=None):
   try:
     df = baixar_velas(ticker)
     if df is None:
       print(f'{ticker}: sem dados.')
-      if atrasados is not None:
-        atrasados.append(ticker)
-      return []
-    df = df.dropna(subset=['Open', 'High', 'Low', 'Close'])
-    df = somente_velas_fechadas(df, agora_utc)
-    if len(df) < MIN_VELAS:
-      return []
-
-    hora_vela = df.index[-1]
-    fechamento_ultima = hora_vela + pd.Timedelta(minutes=TIMEFRAME_MIN)
-    if agora_utc - fechamento_ultima > pd.Timedelta(minutes=VELA_MAX_ATRASO_MIN):
-      print(f'{ticker}: última vela fechada às {fechamento_ultima} (atrasada), ignorando.')
-      if atrasados is not None:
-        atrasados.append(ticker)
-      return []
-
-    sinais = analisar_niveis(df.tail(250)) + analisar_par_lateral(df.tail(250))
-    if ticker in LAT_DESLIGADO:
-      sinais = [s for s in sinais if s['radar'] not in ('LAT', 'PAR')]
-    casas = 3 if df['Close'].iloc[-1] > 20 else 5
-    for s in sinais:
-      s['par'] = formatar_nome(ticker)
-      s['entrada'] = hora_br(fechamento_ultima)
-      s['chave'] = f"{s['radar']}|{ticker}|{s['lado']}|{round(s['nivel'], casas)}"
-      s['nivel_txt'] = f"{s['nivel']:.{casas}f}"
-      s['preco_txt'] = f"{s['preco']:.{casas}f}"
-      s['caixa_txt'] = f"{s['caixa'][0]:.{casas}f} – {s['caixa'][1]:.{casas}f}"
+    sem = []
+    sinais = sinais_do_grafico(df, formatar_nome(ticker), ticker, agora_utc, sem,
+                               desligar_lateral=ticker in LAT_DESLIGADO)
+    if sem and atrasados is not None:
+      atrasados.append(ticker)
     return sinais
-
   except Exception as e:
     print(f'Erro ao analisar {ticker}: {e}')
     return []
 
 
-def montar_mensagem(sinais, agora_br, sem_dados=()):
+def montar_mensagem(sinais, agora_br, sem_dados=(), origem=''):
   """Texto do Telegram com o resultado de uma análise pedida pelo comando "Rodar análises"."""
   rodape_dados = ''
   if sem_dados:
     nomes = ', '.join(formatar_nome(t) for t in sem_dados)
     rodape_dados = f"\n\n_Sem dados atuais (mercado fechado ou feed atrasado): {nomes}_"
 
+  titulo = f' {origem}' if origem else ''
   pares = sorted([s for s in sinais if s['radar'] == 'PAR'], key=lambda s: -s.get('nota', 0))
   sinais = [s for s in sinais if s['radar'] != 'PAR']
   if not sinais and not pares:
-    return f"🔎 Análise concluída ({agora_br}): nenhuma oportunidade agora.{rodape_dados}"
+    return f"🔎 Análise{titulo} concluída ({agora_br}): nenhuma oportunidade agora.{rodape_dados}"
 
   bloco_pares = ''
   if pares:
-    bloco_pares = f"📦 *PARES LATERAIS COM PAVIO (última 1h)* — {agora_br}\n\n"
+    bloco_pares = f"📦 *PARES LATERAIS COM PAVIO{titulo.upper()} (última 1h)* — {agora_br}\n\n"
     for p in pares:
       if p['posicao'] >= 0.75:
         onde = 'perto do topo (olhar PUT)'
@@ -370,7 +381,7 @@ def montar_mensagem(sinais, agora_br, sem_dados=()):
             + rodape_dados)
 
   sinais = sorted(sinais, key=lambda s: s['dist'])
-  texto = bloco_pares + f"🎯 *SINAIS M5 — LATERAL* — análise das {agora_br}\n\n"
+  texto = bloco_pares + f"🎯 *SINAIS M5 — LATERAL{titulo.upper()}* — análise das {agora_br}\n\n"
   for s in sinais:
     direcao = '🔴 PUT' if s['lado'] == 'topo' else '🟢 CALL'
     borda = 'topo' if s['lado'] == 'topo' else 'fundo'
@@ -384,7 +395,8 @@ def montar_mensagem(sinais, agora_br, sem_dados=()):
         f"├ Caixa: `{s['caixa_txt']}`\n"
         f"└ Retração no {borda}: `{s['nivel_txt']}` · Preço agora: `{s['preco_txt']}`\n\n"
     )
-  texto += '_Confira o padrão no gráfico e o payout na DayProfit._'
+  corretora = 'Safirion' if origem == 'OTC' else 'DayProfit'
+  texto += f'_Confira o padrão no gráfico e o payout na {corretora}._'
   return texto + rodape_dados
 
 

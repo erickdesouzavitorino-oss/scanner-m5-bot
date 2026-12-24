@@ -42,6 +42,8 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
+          SAFIRION_EMAIL: ${{ secrets.SAFIRION_EMAIL }}
+          SAFIRION_SENHA: ${{ secrets.SAFIRION_SENHA }}
           DURACAO_MIN: ${{ inputs.duracao || '55' }}
         run: python -u bot_telegram.py
 

@@ -9,23 +9,27 @@ import unicodedata
 
 import requests
 
+import safirion_otc as otc
 import scanner_m5 as sc
 
 DURACAO_MIN = int(os.environ.get('DURACAO_MIN', '55'))
 IDADE_MAX_COMANDO_S = 10 * 60  # comando mais velho que isso chegou fora do horário de escuta
 
 COMANDOS_ANALISE = {'rodar analises', 'rodar analise', 'rodar', 'analises', 'analisar'}
+COMANDOS_OTC = {'rodar analises otc', 'rodar analise otc', 'otc', 'analises otc'}
 COMANDOS_AJUDA = {'start', 'ajuda', 'help'}
 
 TECLADO = {
-    'keyboard': [[{'text': 'Rodar análises'}]],
+    'keyboard': [[{'text': 'Rodar análises'}], [{'text': 'Rodar análises OTC'}]],
     'resize_keyboard': True,
     'is_persistent': True,
 }
 
 AJUDA = (
     'Toque em *Rodar análises* (ou envie /rodar\\_analises) e eu rodo a análise '
-    'de lateral com pavios nos ativos agora.'
+    'de lateral com pavios nos ativos agora.\n'
+    'Toque em *Rodar análises OTC* (ou /rodar\\_analises\\_otc) para a mesma análise '
+    'nos ativos OTC da Safirion.'
 )
 
 
@@ -40,6 +44,8 @@ def classificar(texto):
   n = normalizar(texto)
   if n in COMANDOS_ANALISE:
     return 'analise'
+  if n in COMANDOS_OTC:
+    return 'otc'
   if n in COMANDOS_AJUDA:
     return 'ajuda'
   return None
@@ -68,14 +74,19 @@ def tratar(mensagem, agora=None):
   if tipo == 'ajuda':
     sc.enviar_telegram(AJUDA, TECLADO)
     return [AJUDA]
-  if tipo != 'analise':
+  if tipo not in ('analise', 'otc'):
     return []
   if agora - mensagem.get('date', agora) > IDADE_MAX_COMANDO_S:
-    aviso = 'Recebi seu pedido fora do horário em que eu estava escutando. Toque em *Rodar análises* de novo.'
+    botao = 'Rodar análises OTC' if tipo == 'otc' else 'Rodar análises'
+    aviso = f'Recebi seu pedido fora do horário em que eu estava escutando. Toque em *{botao}* de novo.'
     sc.enviar_telegram(aviso, TECLADO)
     return [aviso]
-  sc.enviar_telegram('⏳ Rodando análises...')
-  resultado = sc.rodar_analises()
+  if tipo == 'otc':
+    sc.enviar_telegram('⏳ Rodando análises OTC na Safirion...')
+    resultado = otc.rodar_analises_otc()
+  else:
+    sc.enviar_telegram('⏳ Rodando análises...')
+    resultado = sc.rodar_analises()
   sc.enviar_telegram(resultado, TECLADO)
   return [resultado]
 
@@ -86,6 +97,7 @@ def main():
     return
   api('setMyCommands', commands=[
       {'command': 'rodar_analises', 'description': 'Rodar análises'},
+      {'command': 'rodar_analises_otc', 'description': 'Rodar análises OTC (Safirion)'},
       {'command': 'ajuda', 'description': 'Como usar'},
   ])
   fim = time.time() + DURACAO_MIN * 60
